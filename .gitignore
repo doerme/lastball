@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.blend[0-9]
+fidelity/captures/
+fidelity-report/

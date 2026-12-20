@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "componentName": "Arcade",
+  "sourceNodeId": "1:1",
+  "sourceName": "Standard Arcade",
+  "visibleNodeCount": 6,
+  "mappedNodeCount": 6,
+  "coveredNodeCount": 0,
+  "assetNodeIds": [],
+  "htmlTextNodeIds": [],
+  "assetTextNodeIds": [],
+  "missingAssetIds": [],
+  "coveredNodeIds": [],
+  "knownFonts": [
+    "PingFang SC",
+    "Microsoft YaHei UI",
+    "Baidu Number Plus",
+    "Arial",
+    "YYNumber 2.0",
+    "YYNumber2.0"
+  ],
+  "interactiveNodeIds": [],
+  "listNodeIds": [],
+  "styleBindings": {},
+  "textStyleOverrides": {},
+  "sourceUrl": null
+}
