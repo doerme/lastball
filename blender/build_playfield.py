@@ -83,7 +83,6 @@ brass = material('Turned brass pin', (.68, .39, .085), .76, .25)
 enamel = material('Warm ivory enamel', (.75, .63, .34), .16, .34)
 recess = material('Blackened steel', (.024, .018, .014), .50, .39)
 rubber = material('Bumper rubber', (.068, .044, .024), .03, .56)
-red = material('Red pocket lens', (.51, .029, .011), .24, .26, .42)
 
 box('Cast cabinet', 0, 0, -.37, 6.7, 9.85, .65, frame, .17)
 box('Steel tray', 0, 0, -.10, 6.36, 9.53, .19, steel, .08)
@@ -143,15 +142,16 @@ for row, z in enumerate((-2.53, -1.65, -.92, -.19, .54, 1.27, 2.0)):
         cylinder('Peg face', x, z, .198, .053, .014, trim, .005)
 
 # The gaps above this tray share their pitch and origin with the scoring logic.
-pitch = 5.2 / 12
+pocket_count = layout.get('pocketCount', 12)
+pitch = 5.2 / pocket_count
 box('Recessed payout tray', -.38, 4.20, -.012, 5.2, .85, .06, recess, .02)
-for col in range(12):
+for col in range(pocket_count):
     center = -2.98 + (col + .5) * pitch
     ramp = box('Steel pocket ramp', center, 4.10, .018, .34, .60, .049, steel, .016)
     ramp.rotation_euler.x = math.radians(10)
     cylinder('Pocket indicator bezel', center, 3.52, .063, .100, .033, trim, .008)
-    cylinder('Pocket indicator lens', center, 3.52, .081, .076, .021, red if col in (4, 5, 6, 7) else recess, .008)
-for col in range(13):
+    cylinder('Pocket indicator lens', center, 3.52, .081, .076, .021, recess, .008)
+for col in range(pocket_count + 1):
     x = -2.98 + col * pitch
     box('Brass payout divider', x, (layout['pocketMouth'] + 4.52) / 2,
         .091, .052, 4.52 - layout['pocketMouth'], .245, trim, .023)
