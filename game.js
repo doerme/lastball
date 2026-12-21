@@ -16,6 +16,7 @@ import {
   getSkin,
   purchaseSkin,
 } from './skins.js';
+import {openLeaderboard, showAchievements, submitScore, syncProgress, unlockAchievement} from './taptap-bridge.js';
 
 const el = id => document.getElementById(id);
 const launch = el('launch');
@@ -225,10 +226,12 @@ function persistRound() {
 }
 
 function startRound() {
+  const wasNewRound = !activeRound || activeRound.needsNewRound;
   if (!activeRound || activeRound.needsNewRound) {
     const nextRoundId = activeRound ? activeRound.roundId + 1 : 1;
     activeRound = createRoundConfig({roundId: nextRoundId, seed: createSeed(), pocketCount});
   }
+  if (wasNewRound && activeRound.roundId === 1) unlockAchievement('firstRound');
   persistRound();
   renderPocketIndicators();
   updateRoundStatus();
@@ -442,6 +445,7 @@ function persist() {
   save('standard-loaded', stock);
   persistSkinState();
   persistRound();
+  syncProgress({balance, cards, score, best, stock, skinState, activeRound});
 }
 function ready() {
   state = 'ready'; x = layout.laneX; z = 3.69; charge = 0;
@@ -486,6 +490,11 @@ function pocket(index) {
     balance += reward;
     score += reward;
     if (cardWon) { cards++; best++; }
+    if (cardWon) unlockAchievement('card10');
+    if (multiplier >= 5) unlockAchievement('multiplier5');
+    if (score >= 100) unlockAchievement('score100');
+    if (score >= 1000) unlockAchievement('score1000');
+    submitScore(score);
     persist();
     el('toast').textContent = '奖励 +' + multiplier + ' 珠 · ' + multiplier + 'x' + (cardWon ? ' · +1 卡' : '');
     sound(cardWon ? 1046 : 783, .14, .48, 1.33);
@@ -664,6 +673,8 @@ el('daily').addEventListener('click', () => {
   if (read('standard-daily-' + today)) return;
   balance += 200; save('standard-daily-' + today, 1); persist(); update();
 });
+el('leaderboard')?.addEventListener('click', openLeaderboard);
+el('achievements')?.addEventListener('click', showAchievements);
 el('exchange').addEventListener('click', () => {
   if (!cards) return;
   cards--; balance += 5; persist(); update();

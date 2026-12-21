@@ -35,7 +35,7 @@ button:focus-visible { outline: 2px solid white; outline-offset: 3px; }
   --control-width: min(100cqw, var(--base-width) - 2 * var(--side-padding));
   width: min(100%, var(--base-width) * var(--cabinet-width-scale));
   min-height: min(100dvh, 960px, calc(122vw + 380px));
-  padding: 6px var(--side-padding) max(9px, env(safe-area-inset-bottom));
+  padding: max(6px, env(safe-area-inset-top)) var(--side-padding) max(9px, env(safe-area-inset-bottom));
   position: relative;
   isolation: isolate;
   display: grid;
