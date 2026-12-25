@@ -12,7 +12,7 @@ function normalizeSeed(seed) {
 
 export function createSeed() {
   const values = new Uint32Array(1);
-  if (globalThis.crypto?.getRandomValues) {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
     globalThis.crypto.getRandomValues(values);
     return normalizeSeed(values[0]);
   }

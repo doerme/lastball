@@ -1,51 +1,107 @@
 import {TAPTAP_CONSTANTS} from './taptap-constants.js';
 
-const tap = globalThis.tap;
-const leaderboard = typeof tap?.getLeaderboardManager === 'function' ? tap.getLeaderboardManager() : null;
-const achievements = typeof tap?.createAchievementManager === 'function'
-  ? tap.createAchievementManager({toastEnable: true}) : null;
-let cloudBusy = false;
-let lastCloudUpload = 0;
-
-function saveLocalSnapshot(snapshot) {
-  try { localStorage.setItem('lastball-cloud-snapshot', JSON.stringify(snapshot)); } catch {}
+// The native bridge can be injected after the page starts, or be absent in a local preview.
+let leaderboard,
+  achievements,
+  cloudBusy = false,
+  lastCloudUpload = 0;
+function optional(fn, fail = () => {}) {
+  try {
+    const result = fn();
+    if (result && typeof result.catch === 'function') result.catch(fail);
+    return result;
+  } catch {
+    fail();
+  }
 }
 
 function uploadCloudSnapshot(snapshot) {
-  if (!tap || typeof tap.getCloudSaveManager !== 'function' || typeof tap.getFileSystemManager !== 'function') return;
-  const userDataPath = tap.env?.USER_DATA_PATH;
-  if (!userDataPath || cloudBusy || Date.now() - lastCloudUpload < 60000) return;
+  const tap = window.tap;
+  const root = tap?.env?.USER_DATA_PATH;
+  if (!root || cloudBusy || Date.now() - lastCloudUpload < 60000) return;
+  const fs = tap.getFileSystemManager?.(),
+    cloud = tap.getCloudSaveManager?.();
+  if (!fs || !cloud) return;
   cloudBusy = true;
-  const filePath = `${userDataPath}/lastball-save.json`;
-  const fs = tap.getFileSystemManager();
-  const cloud = tap.getCloudSaveManager();
-  fs.writeFile({filePath, data: JSON.stringify(snapshot), encoding: 'utf8', success: () => {
-    cloud.getArchiveList({success: result => {
-      const current = result?.saves?.find(item => item.name === 'lastball_save');
+  const filePath = root + '/lastball-save.json';
+  const fail = () => {
+    cloudBusy = false;
+  };
+  const success = () => {
+    lastCloudUpload = Date.now();
+    cloudBusy = false;
+  };
+  const archive = (result) =>
+    optional(() => {
+      const current = result?.saves?.find((item) => item.name === 'lastball_save');
       const options = {
-        archiveMetaData: {name: 'lastball_save', summary: '弹珠机大师主进度'}, archiveFilePath: filePath,
-        success: () => { lastCloudUpload = Date.now(); cloudBusy = false; }, fail: () => { cloudBusy = false; },
+        archiveMetaData: {name: 'lastball_save', summary: '弹珠机大师主进度'},
+        archiveFilePath: filePath,
+        success,
+        fail,
       };
-      if (current?.uuid) cloud.updateArchive({archiveUUID: current.uuid, ...options}); else cloud.createArchive(options);
-    }, fail: () => { cloudBusy = false; }});
-  }, fail: () => { cloudBusy = false; }});
+      return current?.uuid
+        ? cloud.updateArchive({archiveUUID: current.uuid, ...options})
+        : cloud.createArchive(options);
+    }, fail);
+  optional(
+    () =>
+      fs.writeFile({
+        filePath,
+        data: JSON.stringify(snapshot),
+        encoding: 'utf8',
+        fail,
+        success: () => optional(() => cloud.getArchiveList({success: archive, fail}), fail),
+      }),
+    fail,
+  );
+}
+export function syncProgress(snapshot) {
+  try {
+    localStorage.setItem('lastball-cloud-snapshot', JSON.stringify(snapshot));
+  } catch {}
+  optional(() => uploadCloudSnapshot(snapshot));
 }
 
-export function syncProgress(snapshot) { saveLocalSnapshot(snapshot); uploadCloudSnapshot(snapshot); }
+function callService(service, method, ...args) {
+  const manager = optional(() => {
+    if (service === 'rank') return (leaderboard ??= window.tap?.getLeaderboardManager?.());
+    return (achievements ??= window.tap?.createAchievementManager?.({toastEnable: true}));
+  });
+  return optional(() => {
+    if (typeof manager?.[method] !== 'function') return false;
+    const result = manager[method](...args);
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+    return true;
+  });
+}
+const {leaderboardId} = TAPTAP_CONSTANTS;
 export function submitScore(score) {
-  if (!leaderboard || !TAPTAP_CONSTANTS.leaderboardId) return;
-  leaderboard.submitScores({scores: [{leaderboardId: TAPTAP_CONSTANTS.leaderboardId, score: Math.trunc(score)}], callback: {onSuccess() {}, onFailure() {}}});
+  if (leaderboardId)
+    callService('rank', 'submitScores', {
+      scores: [{leaderboardId, score: Math.trunc(score)}],
+      callback: {onSuccess() {}, onFailure() {}},
+    });
 }
 export function openLeaderboard() {
-  if (!leaderboard || !TAPTAP_CONSTANTS.leaderboardId) return;
-  leaderboard.openLeaderboard({leaderboardId: TAPTAP_CONSTANTS.leaderboardId, collection: 'public', callback: {onSuccess() {}, onFailure() {}}});
+  return (
+    leaderboardId &&
+    callService('rank', 'openLeaderboard', {
+      leaderboardId,
+      collection: 'public',
+      callback: {onSuccess() {}, onFailure() {}},
+    })
+  );
 }
 export function unlockAchievement(name) {
-  const id = TAPTAP_CONSTANTS.achievements[name];
-  if (achievements && id) achievements.unlockAchievement({achievementId: id});
+  const achievementId = TAPTAP_CONSTANTS.achievements[name];
+  if (achievementId) callService('achievement', 'unlockAchievement', {achievementId});
 }
 export function incrementAchievement(name, steps = 1) {
-  const id = TAPTAP_CONSTANTS.achievements[name];
-  if (achievements && id) achievements.incrementAchievement({achievementId: id, steps: Math.max(1, Math.trunc(steps))});
+  const achievementId = TAPTAP_CONSTANTS.achievements[name];
+  if (achievementId)
+    callService('achievement', 'incrementAchievement', {achievementId, steps: Math.max(1, Math.trunc(steps))});
 }
-export function showAchievements() { achievements?.showAchievements(); }
+export function showAchievements() {
+  return callService('achievement', 'showAchievements');
+}

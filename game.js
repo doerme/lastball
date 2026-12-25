@@ -1,28 +1,18 @@
-import * as THREE from 'three';
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
-import pins from './assets/pins.json';
+import {createCabinet, pins, pocketLeft, pocketPitch, radius} from './cabinet.js';
 import layout from './assets/playfield-layout.json';
-import {
-  createRoundConfig,
-  createSeed,
-  isValidRoundConfig,
-  settleSlot,
-} from './round.js';
-import {
-  SKIN_CATALOG,
-  createSkinState,
-  equipSkin,
-  getSkin,
-  purchaseSkin,
-} from './skins.js';
+import {createRoundConfig, createSeed, isValidRoundConfig, settleSlot} from './round.js';
+import {SKIN_CATALOG, createSkinState, equipSkin, purchaseSkin} from './skins.js';
 import {openLeaderboard, showAchievements, submitScore, syncProgress, unlockAchievement} from './taptap-bridge.js';
 
-const el = id => document.getElementById(id);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+const el = (id) => document.getElementById(id);
 const launch = el('launch');
 const chargeBar = document.querySelector('.charge');
 const host = el('scene');
 const roundStatus = el('round-status');
+const maxStock = 10;
+const lamps = Array.from({length: maxStock}, () => document.createElement('i'));
+document.querySelector('.lamps').append(...lamps);
 const settingsDock = document.querySelector('.settings-dock');
 const settingsToggle = el('settings-toggle');
 const settingsPanel = el('settings-panel');
@@ -33,24 +23,66 @@ const skinList = el('skin-list');
 const today = new Date().toLocaleDateString('en-CA');
 
 const pocketCount = Number.isInteger(layout.pocketCount) ? layout.pocketCount : 12;
-const radius = .147;
-const pocketLeft = -2.98, pocketPitch = 5.2 / pocketCount;
+
 const turnCenterX = layout.laneX - layout.turnRadius;
 const turnTop = layout.turnStart - layout.turnRadius;
-const turnArc = Math.PI / 2 * layout.turnRadius;
+const turnArc = (Math.PI / 2) * layout.turnRadius;
 const turnLength = turnArc + turnCenterX - layout.turnExitX;
-const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-function read(key, fallback = 0) { try { const value = localStorage.getItem(key); return value === null ? fallback : Number(value) || 0; } catch { return fallback; } }
-function save(key, value) { try { localStorage.setItem(key, value); } catch {} }
-function readObject(key, fallback = null) { try { const value = localStorage.getItem(key); return value === null ? fallback : JSON.parse(value); } catch { return fallback; } }
-function saveObject(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} }
-function readString(key, fallback = '') { try { const value = localStorage.getItem(key); return value === null ? fallback : value; } catch { return fallback; } }
-let best = read('standard-earned-cards'), muted = !!read('bluearc-muted');
+const reduced = !!window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+function read(key, fallback = 0) {
+  try {
+    const value = localStorage.getItem(key);
+    return value === null ? fallback : Number(value) || 0;
+  } catch {
+    return fallback;
+  }
+}
+function save(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+}
+function readObject(key, fallback = null) {
+  try {
+    const value = localStorage.getItem(key);
+    return value === null ? fallback : JSON.parse(value);
+  } catch {
+    return fallback;
+  }
+}
+function saveObject(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {}
+}
+function readString(key, fallback = '') {
+  try {
+    const value = localStorage.getItem(key);
+    return value === null ? fallback : value;
+  } catch {
+    return fallback;
+  }
+}
+let best = read('standard-earned-cards'),
+  muted = !!read('bluearc-muted');
 let balance = read('standard-balance', 200);
-let cards = read('standard-cards'), near = false, message = '先投入钢珠';
-let score = read('standard-earned-balls'), stock = 0, hits = 0, state = 'loading', charge = 0, started = 0;
-let audio, x, z, vx, vz, channel, renderer, lastHit = 0;
-let plunger, spring, plungerRest;
+let cards = read('standard-cards'),
+  near = false,
+  message = '先投入钢珠';
+let score = read('standard-earned-balls'),
+  stock = 0,
+  hits = 0,
+  state = 'loading',
+  charge = 0,
+  started = 0;
+let audio,
+  x,
+  z,
+  vx,
+  vz,
+  channel,
+  lastHit = 0,
+  widthScale = 1;
 let launchDistance, launchSpeed, landingSlot, stalledFor;
 const roundStorageKey = 'standard-round-config';
 const ownedSkinsStorageKey = 'standard-owned-skins';
@@ -63,161 +95,17 @@ let settingsOpen = false;
 let skinShopOpen = false;
 const storedRound = readObject(roundStorageKey);
 let activeRound = isValidRoundConfig(storedRound, pocketCount) ? storedRound : null;
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(30, 1, .5, 50);
-const cabinetBounds = new THREE.Box3();
-scene.environmentIntensity = .36;
-scene.environmentRotation.x = .34;
-scene.add(new THREE.HemisphereLight(0xfff4e1, 0x514267, .55));
-const key = new THREE.DirectionalLight(0xfff1d6, 3.05);
-key.position.set(-5, 6, -4);
-key.castShadow = true;
-key.shadow.mapSize.set(1024, 1024);
-Object.assign(key.shadow.camera, {left:-6, right:6, top:5.5, bottom:-5.5, near:.5, far:18});
-key.shadow.camera.updateProjectionMatrix();
-key.shadow.normalBias = .018;
-key.shadow.radius = 1.6;
-scene.add(key);
-const rim = new THREE.PointLight(0xcfeaff, 36);
-rim.position.set(3.9, 3.65, -3.2);
-scene.add(rim);
-const initialBallSkin = getSkin(skinState.equippedId) ?? getSkin('silver');
-const ball = new THREE.Mesh(new THREE.SphereGeometry(radius, 32, 20), new THREE.MeshStandardMaterial({
-  color: initialBallSkin.material.color,
-  metalness: .95,
-  roughness: .16,
-  envMapIntensity: 1.45,
-}));
-scene.add(ball);
-ball.castShadow = true;
-applyBallSkin();
-const flashes = [];
-const pinMeshes = [];
-const pocketLensGeometry = new THREE.CylinderGeometry(.092, .092, .025, 32);
-const pocketLensMaterial = new THREE.MeshBasicMaterial({
-  color: 0xff174d,
-  depthTest: false,
-  depthWrite: false,
-});
-const pocketDarkMaterial = new THREE.MeshStandardMaterial({
-  color: 0x130e13,
-  emissive: 0x030204,
-  emissiveIntensity: .15,
-  metalness: .35,
-  roughness: .38,
-});
-const dynamicPocketLenses = new THREE.Group();
-const dynamicPocketLabels = new THREE.Group();
-scene.add(dynamicPocketLenses, dynamicPocketLabels);
-const labelTextures = new Map();
-let widthScale = 1;
-
-function preparePinMesh(mesh) {
-  // The GLB batches parts by material, so store a pivot for each pin vertex.
-  const partBounds = {
-    'Satin stainless steel': [.102, .207, .046, .253],
-    'Satin brass': [.053, .207, .039, .206],
-    'Turned brass pin': [.076, 0, .059, .201],
-    'Bumper rubber': [0, .195, .073, .175],
-    'Polished bumper cap': [0, .175, .168, .322],
-  }[mesh.material.name];
-  if (!partBounds || mesh.name === 'PlungerHead' || mesh.name === 'LauncherSpring') return;
-
-  const positions = mesh.geometry.attributes.position;
-  const vertices = [];
-  const point = new THREE.Vector3();
-  const [pegRadius, bumperRadius, minY, maxY] = partBounds;
-  for (let i = 0; i < positions.count; i++) {
-    const originalX = positions.getX(i);
-    point.fromBufferAttribute(positions, i).applyMatrix4(mesh.matrixWorld);
-    if (point.y < minY || point.y > maxY) continue;
-    const pin = pins.find(([px, pz, pr]) => {
-      const partRadius = pr > .1 ? bumperRadius : pegRadius;
-      return partRadius && Math.hypot(point.x - px, point.z - pz) < partRadius + .001;
-    });
-    if (pin) vertices.push([i, originalX, (pin[0] - mesh.matrixWorld.elements[12]) / mesh.matrixWorld.elements[0]]);
-  }
-  if (vertices.length) pinMeshes.push({positions, vertices});
-}
-
-function getMultiplierTexture(multiplier) {
-  if (labelTextures.has(multiplier)) return labelTextures.get(multiplier);
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 96;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#c31342';
-  ctx.strokeStyle = '#ffe9a8';
-  ctx.lineWidth = 7;
-  if (ctx.roundRect) {
-    ctx.beginPath();
-    ctx.roundRect(3, 3, canvas.width - 6, canvas.height - 6, 14);
-    ctx.fill();
-    ctx.stroke();
-  } else {
-    ctx.fillRect(3, 3, canvas.width - 6, canvas.height - 6);
-  }
-  ctx.fillStyle = '#ffffff';
-  ctx.shadowColor = '#5b061c';
-  ctx.shadowBlur = 4;
-  ctx.font = '900 54px Consolas, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(multiplier + 'x', canvas.width / 2, canvas.height / 2 + 2);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.needsUpdate = true;
-  labelTextures.set(multiplier, texture);
-  return texture;
-}
-
-function updatePocketIndicatorScale() {
-  for (const lens of dynamicPocketLenses.children) lens.scale.x = 1 / widthScale;
-  for (const label of dynamicPocketLabels.children) {
-    label.scale.x = .38 / widthScale;
-    label.scale.y = .17;
-  }
-}
-
-function renderPocketIndicators() {
-  for (const label of dynamicPocketLabels.children) label.material.dispose();
-  dynamicPocketLenses.clear();
-  dynamicPocketLabels.clear();
-  if (!activeRound || activeRound.needsNewRound) return;
-  for (const {index, multiplier} of activeRound.slots) {
-    const center = pocketLeft + (index + .5) * pocketPitch;
-    const lens = new THREE.Mesh(pocketLensGeometry, pocketLensMaterial);
-    lens.position.set(center, .25, 3.52);
-    lens.castShadow = false;
-    lens.receiveShadow = true;
-    lens.renderOrder = 5;
-    dynamicPocketLenses.add(lens);
-
-    const label = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: getMultiplierTexture(multiplier),
-      transparent: true,
-      depthTest: false,
-      depthWrite: false,
-    }));
-    label.position.set(center, .40, 3.52);
-    label.renderOrder = 10;
-    dynamicPocketLabels.add(label);
-  }
-  updatePocketIndicatorScale();
-}
 
 function updateRoundStatus() {
   if (!activeRound) {
-    roundStatus.hidden = true;
-    roundStatus.textContent = '';
+    roundStatus.textContent = '每轮可投入 1 至 10 颗钢珠';
     return;
   }
-  roundStatus.hidden = false;
   if (activeRound.needsNewRound) {
-    roundStatus.textContent = '下一轮待生成 · 按 GO 点亮新红槽';
+    roundStatus.textContent = '按 GO 点亮新一轮红槽';
     return;
   }
-  const multipliers = activeRound.slots.map(({multiplier}) => multiplier + 'x').join(' · ');
+  const multipliers = activeRound.slots.map(({multiplier}) => multiplier + '×').join(' · ');
   roundStatus.textContent = `第 ${activeRound.roundId} 轮 · 红槽 ${activeRound.slots.length} 个 · ${multipliers}`;
 }
 
@@ -233,7 +121,6 @@ function startRound() {
   }
   if (wasNewRound && activeRound.roundId === 1) unlockAchievement('firstRound');
   persistRound();
-  renderPocketIndicators();
   updateRoundStatus();
 }
 
@@ -241,113 +128,48 @@ function finishRound() {
   if (!activeRound || stock) return;
   activeRound = {...activeRound, needsNewRound: true};
   persistRound();
-  renderPocketIndicators();
   updateRoundStatus();
 }
 
-function neutralizeStaticPocketLenses(root) {
-  root.traverse(object => {
-    if (!object.isMesh || Array.isArray(object.material)) return;
-    if (object.material?.name === 'Red pocket lens') object.material = pocketDarkMaterial;
-  });
-}
-
-// Print the lettering on the enamel so the ball and bumpers pass in front of it.
-function addTableMark() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 768;
-  canvas.height = 224;
-  const ctx = canvas.getContext('2d');
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#24314a';
-  ctx.font = '900 138px "Microsoft YaHei UI", sans-serif';
-  ctx.fillText('弹珠机大师', 384, 131);
-  ctx.font = 'bold 60px Consolas, monospace';
-  ctx.fillText('MARBLE MASTER', 384, 210);
-
-  const print = new THREE.CanvasTexture(canvas);
-  print.colorSpace = THREE.SRGBColorSpace;
-  const mark = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.95, .86),
-    new THREE.MeshBasicMaterial({ map: print, transparent: true, depthWrite: false }),
-  );
-  mark.rotation.x = -Math.PI / 2;
-  mark.position.set(-.38, .054, -3.87);
-  scene.add(mark);
-}
-
-function resize() {
-  const width = host.clientWidth, height = host.clientHeight;
-  if (!width || !height || cabinetBounds.isEmpty()) return;
-
-  const tilt = THREE.MathUtils.degToRad(near ? 36 : 30);
-  const distance = near ? 19 : 22;
-  camera.position.set(0, Math.cos(tilt) * distance, Math.sin(tilt) * distance);
-  camera.lookAt(0, 0, 0);
-  camera.updateMatrixWorld();
-  camera.aspect = width / height;
-  camera.zoom = 1;
-  camera.clearViewOffset();
-
-  // Fit the projected cabinet corners, including the deeper front edge.
-  const projection = new THREE.Matrix4().multiplyMatrices(
-    camera.projectionMatrix, camera.matrixWorldInverse,
-  );
-  const bounds = cabinetBounds.clone().applyMatrix4(projection);
-  const size = bounds.getSize(new THREE.Vector3());
-  const center = bounds.getCenter(new THREE.Vector3());
-  // The close view can crop the outer casting, but keeps both rails in frame.
-  const widthFill = near ? 1.045 : .97;
-  const maxZoomX = 2 * widthFill / size.x;
-  camera.zoom = Math.min(maxZoomX, 2 * .98 / size.y);
-
-  // Widen the projection up to the rail limit, keeping the ball round.
-  const targetScaleX = parseFloat(getComputedStyle(host).getPropertyValue('--cabinet-width-scale')) || 1;
-  widthScale = Math.min(targetScaleX, maxZoomX / camera.zoom);
-  const viewWidth = width / widthScale;
-  camera.setViewOffset(width, height, (width - viewWidth) / 2, -center.y * camera.zoom * height / 2, viewWidth, height);
-  ball.scale.x = 1 / widthScale;
-  for (const {positions, vertices} of pinMeshes) {
-    for (const [i, x, pivot] of vertices) positions.setX(i, pivot + (x - pivot) / widthScale);
-    positions.needsUpdate = true;
-  }
-  renderer.setSize(width, height, false);
-  updatePocketIndicatorScale();
-}
-function sound(freq, volume, duration, slide = .55) {
+function sound(freq, volume, duration, slide = 0.55) {
   if (!audio || muted || audio.state !== 'running') return;
-  const time = audio.currentTime, tone = audio.createOscillator(), gain = audio.createGain();
-  tone.type = 'sine'; tone.frequency.setValueAtTime(freq, time);
-  tone.frequency.exponentialRampToValueAtTime(freq * slide, time + duration);
-  gain.gain.setValueAtTime(volume, time);
-  gain.gain.exponentialRampToValueAtTime(.001, time + duration);
-  tone.connect(gain).connect(audio.destination);
-  tone.start(time); tone.stop(time + duration);
+  try {
+    const time = audio.currentTime,
+      tone = audio.createOscillator(),
+      gain = audio.createGain();
+    tone.type = 'sine';
+    tone.frequency.setValueAtTime(freq, time);
+    tone.frequency.exponentialRampToValueAtTime(freq * slide, time + duration);
+    gain.gain.setValueAtTime(volume, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + duration);
+    tone.connect(gain).connect(audio.destination);
+    tone.start(time);
+    tone.stop(time + duration);
+  } catch {
+    audio = null;
+  }
 }
 function unlock() {
   if (muted || !window.AudioContext) return;
-  audio ??= new AudioContext();
-  audio.resume().catch(() => {});
+  try {
+    audio ??= new AudioContext();
+    audio.resume()?.catch(() => {});
+  } catch {
+    audio = null;
+  }
 }
-function digits(value, places = 4) { return String(value).padStart(places, '0'); }
+function digits(value, places = 4) {
+  return String(value).padStart(places, '0');
+}
 function persistSkinState() {
   saveObject(ownedSkinsStorageKey, skinState.ownedIds);
   save(equippedSkinStorageKey, skinState.equippedId);
 }
-function applyBallSkin(skinId = skinState.equippedId) {
-  const skin = getSkin(skinId);
-  if (!skin || skin.type !== 'marble' || !skinState.ownedIds.includes(skin.id)) return false;
-  const material = skin.material ?? {};
-  if (Number.isFinite(material.color)) ball.material.color.setHex(material.color);
-  if (Number.isFinite(material.metalness)) ball.material.metalness = material.metalness;
-  if (Number.isFinite(material.roughness)) ball.material.roughness = material.roughness;
-  if (Number.isFinite(material.envMapIntensity)) ball.material.envMapIntensity = material.envMapIntensity;
-  return true;
-}
+
 function renderSkinShop() {
   skinPoints.textContent = String(score);
-  skinList.replaceChildren();
-  for (const skin of SKIN_CATALOG.filter(item => item.type === 'marble')) {
+  skinList.textContent = '';
+  for (const skin of SKIN_CATALOG.filter((item) => item.type === 'marble')) {
     const owned = skinState.ownedIds.includes(skin.id);
     const equipped = skinState.equippedId === skin.id;
     const option = document.createElement('article');
@@ -355,8 +177,7 @@ function renderSkinShop() {
     option.setAttribute('aria-current', String(equipped));
 
     const preview = document.createElement('span');
-    preview.className = 'skin-preview';
-    preview.style.setProperty('--skin-color', '#' + skin.material.color.toString(16).padStart(6, '0'));
+    preview.className = 'skin-preview part ' + skin.id;
     preview.setAttribute('aria-hidden', 'true');
 
     const copy = document.createElement('span');
@@ -364,7 +185,7 @@ function renderSkinShop() {
     const name = document.createElement('strong');
     name.textContent = skin.name;
     const status = document.createElement('small');
-    status.textContent = equipped ? '当前使用' : owned ? '已拥有' : `${skin.price} 积分`;
+    status.textContent = skin.id === 'gold' ? '琥珀色光轨' : '冰蓝色光轨';
     copy.append(name, status);
 
     const action = document.createElement('button');
@@ -389,9 +210,12 @@ function renderSkinShop() {
   }
 }
 function openSettings() {
+  release(true);
   settingsOpen = true;
+  el('shade').hidden = false;
   skinShopOpen = false;
   settingsPanel.hidden = false;
+  el('settings-close').focus();
   skinShop.hidden = true;
   settingsToggle.setAttribute('aria-expanded', 'true');
   settingsToggle.setAttribute('aria-label', '关闭设置');
@@ -416,6 +240,7 @@ function openSkinShop() {
 }
 function closeSettings(restoreFocus = true) {
   settingsOpen = false;
+  el('shade').hidden = true;
   skinShopOpen = false;
   settingsPanel.hidden = true;
   skinShop.hidden = true;
@@ -424,91 +249,147 @@ function closeSettings(restoreFocus = true) {
   if (restoreFocus) settingsToggle.focus();
 }
 function update() {
-  el('score').value = digits(score); el('best').value = best; el('stock').value = digits(stock, 2);
-  el('balance').textContent = balance; el('cards').textContent = cards;
+  el('score').value = digits(score);
+  el('score').classList.toggle('compact', score > 99999);
+  el('balance').parentElement.querySelector('.part').className = 'part ' + skinState.equippedId;
+  el('best').value = best;
+  el('stock').value = digits(stock, 2);
+  el('balance').textContent = balance;
+  el('cards').textContent = cards;
   el('instruction').textContent = message;
   updateRoundStatus();
   el('sound').textContent = muted ? '音效 · 关' : '音效 · 开';
   el('sound').setAttribute('aria-pressed', String(!muted));
   launch.disabled = state !== 'armed' && state !== 'charging';
-  el('insert').disabled = state !== 'ready' || balance < 1 || stock >= 10;
+  el('insert').disabled = state !== 'ready' || balance < 1 || stock >= maxStock;
   el('go').disabled = state !== 'ready' || stock < 1;
   el('daily').disabled = !!read('standard-daily-' + today);
-  el('daily').querySelector('small').textContent = el('daily').disabled ? '今日已领取' : '+200 白球';
+  el('daily').querySelector('small').textContent = el('daily').disabled ? '今日已领取' : '+200 钢珠';
   el('exchange').disabled = cards < 1;
-  document.querySelectorAll('.lamps i').forEach(lamp => lamp.classList.toggle('on', stock >= Number(lamp.textContent)));
-  renderSkinShop();
+  lamps.forEach((lamp, i) => lamp.classList.toggle('on', i < stock));
+  if (skinShopOpen) renderSkinShop();
+  document.querySelector('.arcade').dataset.state = state;
+  const next = state === 'ready' ? (stock ? 'go' : 'insert') : state === 'armed' ? 'launch' : '';
+  document.querySelector('.controls').dataset.next = next;
+  el('launch').firstElementChild.textContent = state === 'charging' ? '松开发射' : '发射';
 }
 function persist() {
-  save('standard-balance', balance); save('standard-cards', cards);
-  save('standard-earned-balls', score); save('standard-earned-cards', best);
+  save('standard-balance', balance);
+  save('standard-cards', cards);
+  save('standard-earned-balls', score);
+  save('standard-earned-cards', best);
   save('standard-loaded', stock);
   persistSkinState();
   persistRound();
   syncProgress({balance, cards, score, best, stock, skinState, activeRound});
 }
 function ready() {
-  state = 'ready'; x = layout.laneX; z = 3.69; charge = 0;
+  state = 'ready';
+  x = layout.laneX;
+  z = 3.86 - radius; // Front face of the plunger at rest.
+  charge = 0;
   el('overlay').hidden = true;
   update();
 }
 function begin() {
-  if (state !== 'armed') return;
-  unlock(); state = 'charging'; started = performance.now(); update();
+  if (state !== 'armed' || settingsOpen) return;
+  unlock();
+  state = 'charging';
+  message = '蓄力中，松手发射';
+  started = performance.now();
+  update();
 }
 function release(cancel = false) {
   if (state !== 'charging') return;
-  if (cancel) { state = 'armed'; charge = 0; update(); return; }
-  const power = Math.max(.13, charge);
-  z += charge * .20;
+  if (cancel) {
+    state = 'armed';
+    message = '按住蓄力，松手发射';
+    charge = 0;
+    update();
+    return;
+  }
+  widthScale = cabinet.widthScale;
+  const power = Math.max(0.13, charge);
+  z += charge * 0.2;
   launchDistance = layout.turnStart - z;
   launchSpeed = 8 + 11 * power;
   landingSlot = null;
   stalledFor = 0;
-  channel = true; hits = 0;
-  stock--; state = 'playing'; charge = 0; message = '弹珠滚动中'; persist();
-  sound(160, .17, .25, .36); update();
+  channel = true;
+  hits = 0;
+  stock--;
+  state = 'playing';
+  charge = 0;
+  message = '弹珠滚动中';
+  persist();
+  sound(160, 0.17, 0.25, 0.36);
+  update();
 }
+
 function impact(px, pz, big, speed) {
   const now = performance.now();
   if (now - lastHit < 34) return;
-  lastHit = now; hits++;
-  sound((big ? 660 : 1150) + (hits % 5) * 105, Math.min(.1, .025 + speed * .009), big ? .27 : .12, .82);
-  if (big) navigator.vibrate?.(13);
-  if (reduced) return;
-  const ripple = new THREE.Mesh(new THREE.RingGeometry(.22,.26,24), new THREE.MeshBasicMaterial({color:big ? 0xffba5a : 0x67eaff, transparent:true, depthWrite:false}));
-  ripple.rotation.x = -Math.PI / 2; ripple.position.set(px,.41,pz);
-  scene.add(ripple); flashes.push({ripple, life:1});
+  lastHit = now;
+  hits++;
+  sound((big ? 660 : 1150) + (hits % 5) * 105, Math.min(0.1, 0.025 + speed * 0.009), big ? 0.27 : 0.12, 0.82);
+  if (big) {
+    try {
+      navigator.vibrate?.(13);
+    } catch {}
+  }
+  cabinet.impact(px, pz, big);
 }
 function slotAt(position) {
-  return THREE.MathUtils.clamp(Math.floor((position - pocketLeft) / pocketPitch), 0, pocketCount - 1);
+  return clamp(Math.floor((position - pocketLeft) / pocketPitch), 0, pocketCount - 1);
 }
 function pocket(index) {
   state = 'settling';
   const {multiplier, reward, card: cardWon} = settleSlot(activeRound, index);
+  message = reward ? '命中红槽，奖励已到账' : '本次未命中红槽';
   if (reward > 0) {
+    cabinet.award(index);
     balance += reward;
     score += reward;
-    if (cardWon) { cards++; best++; }
+    if (cardWon) {
+      cards++;
+      best++;
+    }
     if (cardWon) unlockAchievement('card10');
     if (multiplier >= 5) unlockAchievement('multiplier5');
     if (score >= 100) unlockAchievement('score100');
     if (score >= 1000) unlockAchievement('score1000');
     submitScore(score);
     persist();
-    el('toast').textContent = '奖励 +' + multiplier + ' 珠 · ' + multiplier + 'x' + (cardWon ? ' · +1 卡' : '');
-    sound(cardWon ? 1046 : 783, .14, .48, 1.33);
+    const toast = el('toast');
+    toast.classList.add('win');
+    const prize = document.createElement('strong');
+    prize.textContent = '红槽 ' + multiplier + '×';
+    const payout = document.createElement('span');
+    payout.textContent = '钢珠 +' + reward + (cardWon ? ' · 卡片 +1' : '');
+    toast.append(prize, payout);
+    el('gain').textContent = '+' + reward;
+    document.querySelector('.arcade').classList.add('jackpot');
+    sound(cardWon ? 1046 : 783, 0.14, 0.48, 1.33);
   } else {
     el('toast').textContent = '落入黑洞，无奖励';
   }
   update();
-  setTimeout(() => {
-    el('toast').textContent = '';
-    message = stock ? '按住拉杆，松手发射' : '先投入钢珠';
-    if (!stock) finishRound();
-    ready();
-    if (stock) { state = 'armed'; update(); }
-  }, 800);
+  setTimeout(
+    () => {
+      document.querySelector('.arcade').classList.remove('jackpot');
+      el('gain').textContent = '';
+      el('toast').classList.remove('win');
+      el('toast').textContent = '';
+      message = stock ? '按住蓄力，松手发射' : '先投入钢珠';
+      if (!stock) finishRound();
+      ready();
+      if (stock) {
+        state = 'armed';
+        update();
+      }
+    },
+    reward ? 1350 : 800,
+  );
 }
 function step(dt) {
   if (channel) {
@@ -523,41 +404,54 @@ function step(dt) {
       x = turnCenterX - (Math.min(launchDistance, turnLength) - turnArc);
       z = turnTop;
       if (launchDistance >= turnLength) {
-        vx = -2.2 - launchSpeed * .20;
-        vz = .7 + launchSpeed * .06;
+        vx = -2.2 - launchSpeed * 0.2;
+        vz = 0.7 + launchSpeed * 0.06;
         channel = false;
       }
     }
     return;
   }
   if (landingSlot !== null) {
-    const center = pocketLeft + (landingSlot + .5) * pocketPitch;
-    x = THREE.MathUtils.lerp(x, center, 1 - Math.exp(-18 * dt));
+    const center = pocketLeft + (landingSlot + 0.5) * pocketPitch;
+    x = center + (x - center) * Math.exp(-18 * dt);
     z += vz * dt;
     if (z >= 4.36) pocket(landingSlot);
     return;
   }
-  const previousX = x, previousZ = z;
-  vz += 5.4 * dt; vx *= Math.exp(-.21 * dt); vz *= Math.exp(-.12 * dt);
-  x += vx * dt; z += vz * dt;
-  const right = layout.dividerX - .07 - radius;
+  const previousX = x,
+    previousZ = z;
+  vz += 5.4 * dt;
+  vx *= Math.exp(-0.21 * dt);
+  vz *= Math.exp(-0.12 * dt);
+  x += vx * dt;
+  z += vz * dt;
+  const right = layout.dividerX - 0.07 - radius;
   if (x < -2.86 || x > right) {
-    vx = (x < -2.86 ? 1 : -1) * Math.abs(vx) * .79;
-    x = THREE.MathUtils.clamp(x, -2.86, right);
+    vx = (x < -2.86 ? 1 : -1) * Math.abs(vx) * 0.79;
+    x = clamp(x, -2.86, right);
   }
-  if (z < -4.34) { z = -4.34; vz = Math.abs(vz) * .74; }
+  if (z < -4.34) {
+    z = -4.34;
+    vz = Math.abs(vz) * 0.74;
+  }
   let touchedPin = false;
   for (const [px, pz, pr] of pins) {
-    const dx = (x - px) * widthScale, dz = z - pz, limit = radius + pr;
-    const distance = Math.hypot(dx,dz);
+    const dx = (x - px) * widthScale,
+      dz = z - pz,
+      limit = radius + pr;
+    const distance = Math.hypot(dx, dz);
     if (distance >= limit || distance < 1e-6) continue;
     touchedPin = true;
-    const nx = dx / distance, nz = dz / distance, normal = vx * widthScale * nx + vz * nz;
-    x = px + nx * limit / widthScale; z = pz + nz * limit;
-    if (normal < -.08) {
-      const impulse = normal * (pr > .2 ? 1.98 : 1.55);
-      vx -= impulse * nx / widthScale; vz -= impulse * nz;
-      impact(px, pz, pr > .2, -normal);
+    const nx = dx / distance,
+      nz = dz / distance,
+      normal = vx * widthScale * nx + vz * nz;
+    x = px + (nx * limit) / widthScale;
+    z = pz + nz * limit;
+    if (normal < -0.08) {
+      const impulse = normal * (pr > 0.2 ? 1.98 : 1.55);
+      vx -= (impulse * nx) / widthScale;
+      vz -= impulse * nz;
+      impact(px, pz, pr > 0.1, -normal);
     }
   }
   // A second contact can push the ball back inside the first pin in a tight gap.
@@ -565,67 +459,121 @@ function step(dt) {
     x = previousX;
     z = previousZ;
   }
-  // Only nudge a nearly stationary ball sideways, with all contacts still active.
+  // Only nudge a nearly stationary ball, with all contacts still active.
   const travel = Math.hypot(x - previousX, z - previousZ);
-  stalledFor = travel < .15 * dt ? stalledFor + dt : 0;
-  if (stalledFor > .4) {
-    vx = vx < 0 ? -.3 : .3;
+  stalledFor = travel < 0.15 * dt ? stalledFor + dt : 0;
+  if (stalledFor > 0.4) {
+    // A diagonal pair can trap the ball below the upper bumper. Back out over the lower one.
+    const upper = pins.find(([px, pz, pr]) =>
+      pz < z && Math.hypot((x - px) * widthScale, z - pz) < radius + pr + 0.01,
+    );
+    if (upper) {
+      vx = (x < upper[0] ? -0.9 : 0.9) / widthScale;
+      vz = -0.65;
+    } else {
+      vx = vx < 0 ? -0.3 : 0.3;
+    }
     stalledFor = 0;
   }
   if (z >= layout.pocketMouth) {
     landingSlot = slotAt(x);
-    vz = THREE.MathUtils.clamp(vz, 2.5, 4.5);
+    vz = clamp(vz, 2.5, 4.5);
   }
 }
-let previous = performance.now(), accumulator = 0;
+let previous = performance.now(),
+  accumulator = 0,
+  lastPaint = 0;
 function frame(now) {
-  const dt = Math.min(.04, (now - previous) / 1000);
+  const dt = clamp((now - previous) / 1000, 0, 0.08);
   previous = now;
-  if (state === 'charging') charge = Math.min(1, (now - started) / 1050);
+  if (state === 'charging') charge = clamp((now - started) / 1050, 0, 1);
   chargeBar.firstElementChild.style.transform = 'scaleX(' + charge + ')';
   const percent = String(Math.round(charge * 100));
   if (chargeBar.getAttribute('aria-valuenow') !== percent) chargeBar.setAttribute('aria-valuenow', percent);
   accumulator += dt;
-  while (accumulator >= 1/180) {
-    if (state === 'playing') step(1/180);
-    accumulator -= 1/180;
+  while (accumulator >= 1 / 180) {
+    if (state === 'playing') step(1 / 180);
+    accumulator -= 1 / 180;
   }
-  const travel = charge * .20;
-  ball.position.set(x, channel && state === 'playing' ? .185 : .20, z + travel);
-  if (plunger) plunger.position.z = plungerRest + travel;
-  if (spring) spring.scale.z = 1 - travel / .43;
-  for (let i = flashes.length-1; i >= 0; i--) {
-    const flash = flashes[i]; flash.life -= dt * 3;
-    flash.ripple.material.opacity = Math.max(0, flash.life);
-    flash.ripple.scale.setScalar(1 + 1.8 * (1 - flash.life));
-    if (flash.life <= 0) { scene.remove(flash.ripple); flash.ripple.geometry.dispose(); flash.ripple.material.dispose(); flashes.splice(i,1); }
+
+  if (pending && (state === 'ready' || state === 'armed')) {
+    cabinet.attach(pending);
+    pending = null;
+    lastPaint = -Infinity;
   }
-  renderer.render(scene,camera);
+  if (state === 'playing' || state === 'charging' || state === 'settling' || now - lastPaint >= 65) {
+    draw(now);
+    lastPaint = now;
+  }
+  requestAnimationFrame(frame);
 }
-launch.addEventListener('pointerdown', event => {
-  if (!event.isPrimary || event.button !== 0) return;
-  launch.setPointerCapture(event.pointerId); begin();
+function draw(now) {
+  cabinet.draw(now, {
+    x,
+    z,
+    travel: charge * 0.2,
+    gold: skinState.equippedId === 'gold',
+    slots: activeRound && !activeRound.needsNewRound ? activeRound.slots : [],
+    playing: state === 'playing',
+    settling: state === 'settling',
+  });
+}
+
+launch.addEventListener('pointerdown', (event) => {
+  if (event.isPrimary === false || settingsOpen) return;
+  try {
+    launch.setPointerCapture(event.pointerId);
+  } catch {}
+  begin();
 });
-launch.addEventListener('pointerup', event => { if (event.isPrimary) release(); });
+window.addEventListener('pointerup', (event) => {
+  if (event.isPrimary !== false) release();
+});
 launch.addEventListener('pointercancel', () => release(true));
 launch.addEventListener('lostpointercapture', () => release(true));
-function shortcut(event) { return event.code === 'Space' && (event.target === launch || event.target === document.body); }
-window.addEventListener('keydown', event => {
+function shortcut(event) {
+  return event.code === 'Space' && (event.target === launch || event.target === document.body);
+}
+window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (skinShopOpen) closeSkinShop();
     else if (settingsOpen) closeSettings();
     return;
   }
-  if (shortcut(event)) { event.preventDefault(); if (!event.repeat) begin(); }
+  if (shortcut(event)) {
+    event.preventDefault();
+    if (!event.repeat) begin();
+  }
 });
-window.addEventListener('keyup', event => { if (shortcut(event)) { event.preventDefault(); release(); } });
+window.addEventListener('keyup', (event) => {
+  if (shortcut(event)) {
+    event.preventDefault();
+    release();
+  }
+});
 window.addEventListener('blur', () => release(true));
-launch.addEventListener('click', event => { if (event.detail === 0 && state === 'armed') { begin(); charge = .5; release(); } });
-el('sound').addEventListener('click', () => { muted = !muted; save('bluearc-muted', Number(muted)); unlock(); update(); });
+launch.addEventListener('click', () => {
+  if (state === 'armed') {
+    begin();
+    charge = 0.5;
+    release();
+  }
+});
+el('sound').addEventListener('click', () => {
+  muted = !muted;
+  save('bluearc-muted', Number(muted));
+  unlock();
+  update();
+});
 el('again').addEventListener('click', () => location.reload());
-settingsToggle.addEventListener('click', () => { if (settingsOpen) closeSettings(); else openSettings(); });
+settingsToggle.addEventListener('click', () => {
+  if (settingsOpen) closeSettings();
+  else openSettings();
+});
+el('shade').addEventListener('click', () => closeSettings());
+el('settings-close').addEventListener('click', () => closeSettings());
 skinShopClose.addEventListener('click', closeSkinShop);
-skinList.addEventListener('click', event => {
+skinList.addEventListener('click', (event) => {
   const action = event.target.closest('button[data-skin-action]');
   if (!action) return;
   const skinId = action.dataset.skinId;
@@ -638,16 +586,16 @@ skinList.addEventListener('click', event => {
     const result = equipSkin(skinState, skinId);
     if (!result.changed) return;
     skinState = result.state;
-    applyBallSkin();
   }
   persist();
   update();
 });
-skinShop.addEventListener('keydown', event => {
-  if (event.key !== 'Tab') return;
-  const focusable = [...skinShop.querySelectorAll('button:not([disabled])')];
+settingsDock.addEventListener('keydown', (event) => {
+  if (event.key !== 'Tab' || !settingsOpen) return;
+  const focusable = [...(skinShopOpen ? skinShop : settingsPanel).querySelectorAll('button:not([disabled])')];
   if (!focusable.length) return;
-  const first = focusable[0], last = focusable[focusable.length - 1];
+  const first = focusable[0],
+    last = focusable[focusable.length - 1];
   if (event.shiftKey && document.activeElement === first) {
     event.preventDefault();
     last.focus();
@@ -656,70 +604,98 @@ skinShop.addEventListener('keydown', event => {
     first.focus();
   }
 });
-document.addEventListener('pointerdown', event => {
+document.addEventListener('pointerdown', (event) => {
   if (settingsOpen && !settingsDock.contains(event.target)) closeSettings(false);
 });
 el('insert').addEventListener('click', () => {
-  if (state !== 'ready' || balance < 1 || stock >= 10) return;
-  unlock(); balance--; stock++; persist(); sound(640,.08,.14,.8);
-  message = '按 GO 确认开始'; update();
+  if (state !== 'ready' || balance < 1 || stock >= maxStock) return;
+  unlock();
+  balance--;
+  stock++;
+  persist();
+  sound(640, 0.08, 0.14, 0.8);
+  message = '按 GO 确认开始';
+  update();
 });
 el('go').addEventListener('click', () => {
   if (state !== 'ready' || stock < 1) return;
   startRound();
-  state = 'armed'; message = '按住拉杆，松手发射'; update();
+  state = 'armed';
+  message = '按住蓄力，松手发射';
+  update();
 });
 el('daily').addEventListener('click', () => {
   if (read('standard-daily-' + today)) return;
-  balance += 200; save('standard-daily-' + today, 1); persist(); update();
+  balance += 200;
+  save('standard-daily-' + today, 1);
+  persist();
+  update();
 });
-el('leaderboard')?.addEventListener('click', openLeaderboard);
-el('achievements')?.addEventListener('click', showAchievements);
+for (const [id, open] of [
+  ['leaderboard', openLeaderboard],
+  ['achievements', showAchievements],
+]) {
+  el(id).addEventListener('click', () => {
+    if (!open()) el(id).querySelector('small').textContent = '请在 TapTap 打开';
+  });
+}
 el('exchange').addEventListener('click', () => {
   if (!cards) return;
-  cards--; balance += 5; persist(); update();
+  cards--;
+  balance += 5;
+  persist();
+  update();
 });
 el('skin').addEventListener('click', openSkinShop);
 el('view').addEventListener('click', () => {
-  near = !near; if (renderer) resize();
+  near = !near;
+  resize();
+  closeSettings();
   el('view').setAttribute('aria-pressed', String(near));
+  el('view').querySelector('small').textContent = near ? '当前近景' : '当前全景';
 });
-stock = Math.min(10, read('standard-loaded'));
+
+stock = Math.min(maxStock, Math.max(0, read('standard-loaded')));
 if (stock) message = '按 GO 确认开始';
-update();
-try {
-  renderer = new THREE.WebGLRenderer({alpha:true, antialias:true});
-  renderer.setPixelRatio(THREE.MathUtils.clamp(devicePixelRatio, 1.5, 1.8));
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = .88;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
-  host.append(renderer.domElement);
-  const environment = new RoomEnvironment();
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(environment, .04).texture;
-  environment.dispose(); pmrem.dispose();
-  const model = await new GLTFLoader().loadAsync(import.meta.env.BASE_URL + 'playfield.glb');
-  model.scene.traverse(object => {
-    if (!object.isMesh) return;
-    object.castShadow = true;
-    object.receiveShadow = true;
+
+let cabinet, pending;
+function resize() {
+  cabinet.resize(near);
+}
+function loadRenderer() {
+  if (import.meta.env.DEV) return import('./table3d.js');
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.onload = () => resolve(window.Lastball3D);
+    script.onerror = () => reject(new Error('3D renderer unavailable'));
+    script.src = './table3d.js';
+    document.head.appendChild(script);
   });
-  plunger = model.scene.getObjectByName('PlungerHead');
-  plungerRest = plunger?.position.z;
-  spring = model.scene.getObjectByName('LauncherSpring');
-  neutralizeStaticPocketLenses(model.scene);
-  scene.add(model.scene);
-  cabinetBounds.setFromObject(model.scene, true);
-  model.scene.traverse(object => { if (object.isMesh) preparePinMesh(object); });
-  addTableMark();
-  renderPocketIndicators();
-  new ResizeObserver(resize).observe(host);
-  resize(); ready(); renderer.setAnimationLoop(frame);
-} catch (error) {
-  console.error(error);
-  el('again').hidden = false; el('overlay-title').textContent = '球台加载失败';
-  el('overlay-copy').textContent = '请刷新页面，或使用支持 WebGL 2 的浏览器。';
 }
 
+async function enhance() {
+  try {
+    if (!window.WebGL2RenderingContext || location.protocol === 'file:') return;
+    const module = await loadRenderer();
+    pending = await cabinet.enhance(module);
+  } catch (error) {
+    console.warn('继续使用兼容台面', error.message);
+  }
+}
 
+try {
+  cabinet = createCabinet(host, reduced);
+  ready();
+  draw(performance.now());
+  window.addEventListener('resize', resize);
+  if (window.ResizeObserver) new ResizeObserver(resize).observe(host);
+  requestAnimationFrame(frame);
+  // The optional GLB request and shader compilation can never hold the start button.
+  requestAnimationFrame(() => setTimeout(enhance, 100));
+} catch (error) {
+  console.error(error);
+  el('overlay').hidden = false;
+  el('overlay-title').textContent = '台面启动失败';
+  el('overlay-copy').textContent = '请重新打开游戏或更新系统浏览器';
+  el('again').hidden = false;
+}
