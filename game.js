@@ -1,7 +1,8 @@
 import {createCabinet, pins, pocketLeft, pocketPitch, radius} from './cabinet.js';
 import layout from './assets/playfield-layout.json';
 import {createRoundConfig, createSeed, isValidRoundConfig, mulberry32, settleSlot} from './round.js';
-import {SKIN_CATALOG, createSkinState, equipSkin, purchaseSkin} from './skins.js';
+import {THEME_CATALOG, getSkin, readWallet, transact} from './skins.js';
+import {bindShop, paintMarble} from './shop.js';
 import {bindDailyRewards} from './daily-rewards.js';
 import {openLeaderboard, showAchievements, submitScore, syncProgress, unlockAchievement} from './taptap-bridge.js';
 
@@ -17,11 +18,6 @@ document.querySelector('.lamps').append(...lamps);
 const settingsDock = document.querySelector('.settings-dock');
 const settingsToggle = el('settings-toggle');
 const settingsPanel = el('settings-panel');
-const skinShop = el('skin-shop');
-const skinShopClose = el('skin-shop-close');
-const skinPoints = el('skin-points');
-const skinList = el('skin-list');
-
 const pocketCount = Number.isInteger(layout.pocketCount) ? layout.pocketCount : 12;
 
 const turnCenterX = layout.laneX - layout.turnRadius;
@@ -50,11 +46,6 @@ function readObject(key, fallback = null) {
     return fallback;
   }
 }
-function saveObject(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {}
-}
 function readString(key, fallback = '') {
   try {
     const value = localStorage.getItem(key);
@@ -65,12 +56,10 @@ function readString(key, fallback = '') {
 }
 let best = read('standard-earned-cards'),
   muted = !!read('bluearc-muted');
-let balance = read('standard-balance', 200);
 let cards = read('standard-cards'),
   near = false,
   message = '先投入钢珠';
-let score = read('standard-earned-balls'),
-  stock = 0,
+let stock = 0,
   hits = 0,
   state = 'loading',
   charge = 0,
@@ -85,22 +74,31 @@ let audio,
   widthScale = 1;
 let launchDistance, launchSpeed, landingSlot, stalledFor, shotRandom;
 const roundStorageKey = 'standard-round-config';
-const ownedSkinsStorageKey = 'standard-owned-skins';
-const equippedSkinStorageKey = 'standard-equipped-skin';
-let skinState = createSkinState({
-  ownedIds: readObject(ownedSkinsStorageKey, ['silver']),
-  equippedId: readString(equippedSkinStorageKey, 'silver'),
+const progressKey = 'standard-progress-v2';
+const stored = readObject(progressKey);
+const saved = Number.isFinite(stored?.score) && Number.isFinite(stored?.balance) ? stored : null;
+let wallet = readWallet(saved, {
+  balance: read('standard-balance', 200),
+  score: read('standard-earned-balls'),
+  skinState: {
+    ownedIds: readObject('standard-owned-skins', ['silver']),
+    equippedId: readString('standard-equipped-skin', 'silver'),
+  },
 });
+if (saved) {
+  cards = saved.cards ?? cards;
+  best = saved.best ?? best;
+}
 let settingsOpen = false;
 let skinShopOpen = false;
-const storedRound = readObject(roundStorageKey);
+const storedRound = saved?.activeRound ?? readObject(roundStorageKey);
 let activeRound = isValidRoundConfig(storedRound, pocketCount) ? storedRound : null;
 const daily = bindDailyRewards(el('daily'), {
   read,
   save,
   canShow: () => !settingsPanel.hidden && (state === 'ready' || state === 'armed'),
   grant(amount) {
-    balance += amount;
+    wallet.balance += amount;
     persist();
     update();
   },
@@ -119,10 +117,6 @@ function updateRoundStatus() {
   roundStatus.textContent = `第 ${activeRound.roundId} 轮 · 红槽 ${activeRound.slots.length} 个 · ${multipliers}`;
 }
 
-function persistRound() {
-  if (activeRound) saveObject(roundStorageKey, activeRound);
-}
-
 function startRound() {
   const wasNewRound = !activeRound || activeRound.needsNewRound;
   if (!activeRound || activeRound.needsNewRound) {
@@ -130,14 +124,14 @@ function startRound() {
     activeRound = createRoundConfig({roundId: nextRoundId, seed: createSeed(), pocketCount});
   }
   if (wasNewRound && activeRound.roundId === 1) unlockAchievement('firstRound');
-  persistRound();
+  persist();
   updateRoundStatus();
 }
 
 function finishRound() {
   if (!activeRound || stock) return;
   activeRound = {...activeRound, needsNewRound: true};
-  persistRound();
+  persist();
   updateRoundStatus();
 }
 
@@ -171,54 +165,60 @@ function unlock() {
 function digits(value, places = 4) {
   return String(value).padStart(places, '0');
 }
-function persistSkinState() {
-  saveObject(ownedSkinsStorageKey, skinState.ownedIds);
-  save(equippedSkinStorageKey, skinState.equippedId);
-}
+let shopSource, currentArt, equippedArt, themeRequest = 0;
+const shop = bindShop({read: () => wallet, commit, applyTheme, leave: closeSkinShop});
 
-function renderSkinShop() {
-  skinPoints.textContent = String(score);
-  skinList.textContent = '';
-  for (const skin of SKIN_CATALOG.filter((item) => item.type === 'marble')) {
-    const owned = skinState.ownedIds.includes(skin.id);
-    const equipped = skinState.equippedId === skin.id;
-    const option = document.createElement('article');
-    option.className = 'skin-option';
-    option.setAttribute('aria-current', String(equipped));
-
-    const preview = document.createElement('span');
-    preview.className = 'skin-preview part ' + skin.id;
-    preview.setAttribute('aria-hidden', 'true');
-
-    const copy = document.createElement('span');
-    copy.className = 'skin-option-copy';
-    const name = document.createElement('strong');
-    name.textContent = skin.name;
-    const status = document.createElement('small');
-    status.textContent = skin.id === 'gold' ? '琥珀色光轨' : '冰蓝色光轨';
-    copy.append(name, status);
-
-    const action = document.createElement('button');
-    action.dataset.skinId = skin.id;
-    if (equipped) {
-      action.textContent = '使用中';
-      action.disabled = true;
-      action.setAttribute('aria-label', `${skin.name} 使用中`);
-    } else if (owned) {
-      action.textContent = '使用';
-      action.dataset.skinAction = 'equip';
-      action.setAttribute('aria-label', `使用${skin.name}弹珠皮肤`);
-    } else {
-      action.textContent = `兑换 ${skin.price}`;
-      action.dataset.skinAction = 'purchase';
-      action.disabled = score < skin.price;
-      if (action.disabled) action.title = `还需要 ${skin.price - score} 积分`;
-      action.setAttribute('aria-label', `兑换${skin.name}弹珠皮肤，需要 ${skin.price} 积分`);
-    }
-    option.append(preview, copy, action);
-    skinList.append(option);
+async function applyTheme(id) {
+  const request = ++themeRequest;
+  if (document.body.dataset.theme === id) {
+    if (wallet.themeState.equippedId === id) equippedArt = currentArt;
+    return true;
   }
+  let theme = getSkin(id, THEME_CATALOG);
+  let art = null;
+  if (equippedArt?.getAttribute('src') === theme.image) {
+    art = equippedArt;
+  } else if (id !== 'classic') {
+    art = new Image();
+    const loaded = await new Promise(resolve => {
+      const timeout = setTimeout(() => resolve(false), 8000);
+      art.onload = art.onerror = event => {
+        clearTimeout(timeout);
+        resolve(event.type === 'load');
+      };
+      art.src = theme.image;
+    });
+    if (request !== themeRequest) return null;
+    if (!loaded) {
+      theme = THEME_CATALOG[0];
+      art = null;
+    }
+  }
+  currentArt = art;
+  if (theme.id === wallet.themeState.equippedId) equippedArt = art;
+  cabinet.setTheme(theme, art);
+  const body = document.body;
+  body.dataset.theme = theme.id;
+  body.style.setProperty('--scene', 'url("' + theme.image + '")');
+  for (const key of ['base', 'light', 'metal']) body.style.setProperty('--' + key, theme[key]);
+  lastPaint = -Infinity;
+  return theme.id === id;
 }
+
+function commit(category, id, action) {
+  const next = transact(wallet, category, id, action);
+  if (!next) return '请重新选择商品';
+  if (!persist(next)) return '存档失败，请重试';
+  wallet = next;
+  update();
+  if (category === 'theme' && action === 'equip') {
+    applyTheme(id).then(ok => {
+      if (ok === false) shop.feedback('加载失败，已回退经典');
+    });
+  }
+  return true;
+}
+
 function openSettings() {
   release(true);
   settingsOpen = true;
@@ -227,45 +227,47 @@ function openSettings() {
   settingsPanel.hidden = false;
   daily.refresh();
   el('settings-close').focus();
-  skinShop.hidden = true;
   settingsToggle.setAttribute('aria-expanded', 'true');
   settingsToggle.setAttribute('aria-label', '关闭设置');
 }
 function closeSkinShop() {
+  if (shopSource !== el('skin')) return closeSettings();
+  shop.hide();
   skinShopOpen = false;
-  skinShop.hidden = true;
-  if (settingsOpen) {
-    settingsPanel.hidden = false;
-    daily.refresh();
-    el('skin').focus();
-  }
+  settingsPanel.hidden = false;
+  daily.refresh();
+  shopSource.focus();
 }
-function openSkinShop() {
+function openSkinShop(event) {
+  if (skinShopOpen) return;
+  release(true);
   daily.cancelLoad();
-  settingsOpen = true;
-  skinShopOpen = true;
+  settingsOpen = skinShopOpen = true;
+  shopSource = event.currentTarget;
   settingsPanel.hidden = true;
-  skinShop.hidden = false;
   settingsToggle.setAttribute('aria-expanded', 'true');
   settingsToggle.setAttribute('aria-label', '关闭设置');
-  renderSkinShop();
-  skinShopClose.focus();
+  shop.open(shopSource === el('restock') ? 'supplies' : 'marble');
 }
 function closeSettings(restoreFocus = true) {
   daily.cancelLoad();
-  settingsOpen = false;
-  el('shade').hidden = true;
-  skinShopOpen = false;
-  settingsPanel.hidden = true;
-  skinShop.hidden = true;
+  const target = skinShopOpen && shopSource !== el('skin') ? shopSource : settingsToggle;
+  shop.hide();
+  settingsOpen = skinShopOpen = false;
+  el('shade').hidden = settingsPanel.hidden = true;
   settingsToggle.setAttribute('aria-expanded', 'false');
   settingsToggle.setAttribute('aria-label', '打开设置');
-  if (restoreFocus) settingsToggle.focus();
+  if (restoreFocus) (target.hidden ? el('score') : target).focus();
 }
 function update() {
-  el('score').value = digits(score);
+  const {balance, score, skinState} = wallet;
+  el('score').textContent = digits(score);
+  el('score').setAttribute('aria-label', '可用积分 ' + score + '，打开积分商店');
+  const depleted = balance < 1 && stock === 0 && state === 'ready';
+  el('restock').hidden = !depleted;
+  el('instruction').hidden = depleted;
   el('score').classList.toggle('compact', score > 99999);
-  el('balance').parentElement.querySelector('.part').className = 'part ' + skinState.equippedId;
+  paintMarble(el('balance').parentElement.querySelector('.part'), getSkin(skinState.equippedId));
   el('best').value = best;
   el('stock').value = digits(stock, 2);
   el('balance').textContent = balance;
@@ -280,21 +282,21 @@ function update() {
   if (!settingsPanel.hidden) daily.refresh();
   el('exchange').disabled = cards < 1;
   lamps.forEach((lamp, i) => lamp.classList.toggle('on', i < stock));
-  if (skinShopOpen) renderSkinShop();
   document.querySelector('.arcade').dataset.state = state;
   const next = state === 'ready' ? (stock ? 'go' : 'insert') : state === 'armed' ? 'launch' : '';
   document.querySelector('.controls').dataset.next = next;
   el('launch').firstElementChild.textContent = state === 'charging' ? '松开发射' : '发射';
 }
-function persist() {
-  save('standard-balance', balance);
-  save('standard-cards', cards);
-  save('standard-earned-balls', score);
-  save('standard-earned-cards', best);
-  save('standard-loaded', stock);
-  persistSkinState();
-  persistRound();
-  syncProgress({balance, cards, score, best, stock, skinState, activeRound, daily: daily.snapshot()});
+function persist(next = wallet) {
+  const snapshot = {...next, cards, best, stock, activeRound};
+  // All debits and grants share one authoritative localStorage write.
+  try {
+    localStorage.setItem(progressKey, JSON.stringify(snapshot));
+  } catch {
+    if (next !== wallet) return false;
+  }
+  syncProgress({...snapshot, daily: daily.snapshot()});
+  return true;
 }
 function ready() {
   state = 'ready';
@@ -359,23 +361,27 @@ function impact(px, pz, big, speed) {
 function slotAt(position) {
   return clamp(Math.floor((position - pocketLeft) / pocketPitch), 0, pocketCount - 1);
 }
+function reportPoints() {
+  if (wallet.earned >= 100) unlockAchievement('score100');
+  if (wallet.earned >= 1000) unlockAchievement('score1000');
+  submitScore(wallet.earned);
+}
 function pocket(index) {
   state = 'settling';
   const {multiplier, reward, card: cardWon} = settleSlot(activeRound, index);
   message = reward ? '命中红槽，奖励已到账' : '本次未命中红槽';
   if (reward > 0) {
     cabinet.award(index);
-    balance += reward;
-    score += reward;
+    wallet.balance += reward;
+    wallet.score += reward;
+    wallet.earned += reward;
     if (cardWon) {
       cards++;
       best++;
     }
     if (cardWon) unlockAchievement('card10');
     if (multiplier >= 5) unlockAchievement('multiplier5');
-    if (score >= 100) unlockAchievement('score100');
-    if (score >= 1000) unlockAchievement('score1000');
-    submitScore(score);
+    reportPoints();
     persist();
     const toast = el('toast');
     toast.classList.add('win');
@@ -514,7 +520,7 @@ function frame(now) {
   if (chargeBar.getAttribute('aria-valuenow') !== percent) chargeBar.setAttribute('aria-valuenow', percent);
   accumulator += dt;
   while (accumulator >= 1 / 180) {
-    if (state === 'playing') step(1 / 180);
+    if (state === 'playing' && !skinShopOpen) step(1 / 180);
     accumulator -= 1 / 180;
   }
 
@@ -534,7 +540,7 @@ function draw(now) {
     x,
     z,
     travel: charge * 0.2,
-    gold: skinState.equippedId === 'gold',
+    skin: getSkin(wallet.skinState.equippedId),
     slots: activeRound && !activeRound.needsNewRound ? activeRound.slots : [],
     playing: state === 'playing',
     settling: state === 'settling',
@@ -558,7 +564,7 @@ function shortcut(event) {
 }
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    if (skinShopOpen) closeSkinShop();
+    if (skinShopOpen) shop.back();
     else if (settingsOpen) closeSettings();
     return;
   }
@@ -575,7 +581,7 @@ window.addEventListener('keyup', (event) => {
 });
 window.addEventListener('blur', () => release(true));
 launch.addEventListener('click', () => {
-  if (state === 'armed') {
+  if (state === 'armed' && !settingsOpen) {
     begin();
     charge = 0.5;
     release();
@@ -592,29 +598,14 @@ settingsToggle.addEventListener('click', () => {
   if (settingsOpen) closeSettings();
   else openSettings();
 });
-el('shade').addEventListener('click', () => closeSettings());
+el('shade').addEventListener('click', () => skinShopOpen ? shop.back() : closeSettings());
 el('settings-close').addEventListener('click', () => closeSettings());
-skinShopClose.addEventListener('click', closeSkinShop);
-skinList.addEventListener('click', (event) => {
-  const action = event.target.closest('button[data-skin-action]');
-  if (!action) return;
-  const skinId = action.dataset.skinId;
-  if (action.dataset.skinAction === 'purchase') {
-    const result = purchaseSkin(skinState, skinId, score);
-    if (!result.changed) return;
-    skinState = result.state;
-    score = result.points;
-  } else {
-    const result = equipSkin(skinState, skinId);
-    if (!result.changed) return;
-    skinState = result.state;
-  }
-  persist();
-  update();
-});
+el('score').addEventListener('click', openSkinShop);
+el('restock').addEventListener('click', openSkinShop);
 settingsDock.addEventListener('keydown', (event) => {
   if (event.key !== 'Tab' || !settingsOpen) return;
-  const focusable = [...(skinShopOpen ? skinShop : settingsPanel).querySelectorAll('button:not([disabled])')];
+  const dialog = settingsDock.querySelector('[role=dialog]:not([hidden])');
+  const focusable = [...dialog.querySelectorAll('button:not([disabled])')];
   if (!focusable.length) return;
   const first = focusable[0],
     last = focusable[focusable.length - 1];
@@ -630,9 +621,9 @@ document.addEventListener('pointerdown', (event) => {
   if (settingsOpen && !settingsDock.contains(event.target)) closeSettings(false);
 });
 el('insert').addEventListener('click', () => {
-  if (state !== 'ready' || balance < 1 || stock >= maxStock) return;
+  if (settingsOpen || state !== 'ready' || wallet.balance < 1 || stock >= maxStock) return;
   unlock();
-  balance--;
+  wallet.balance--;
   stock++;
   persist();
   sound(640, 0.08, 0.14, 0.8);
@@ -640,7 +631,7 @@ el('insert').addEventListener('click', () => {
   update();
 });
 el('go').addEventListener('click', () => {
-  if (state !== 'ready' || stock < 1) return;
+  if (settingsOpen || state !== 'ready' || stock < 1) return;
   startRound();
   state = 'armed';
   message = '按住蓄力，松手发射';
@@ -657,7 +648,7 @@ for (const [id, open] of [
 el('exchange').addEventListener('click', () => {
   if (!cards) return;
   cards--;
-  balance += 5;
+  wallet.balance += 5;
   persist();
   update();
 });
@@ -670,7 +661,7 @@ el('view').addEventListener('click', () => {
   el('view').querySelector('small').textContent = near ? '当前近景' : '当前全景';
 });
 
-stock = Math.min(maxStock, Math.max(0, read('standard-loaded')));
+stock = Math.min(maxStock, Math.max(0, saved?.stock ?? read('standard-loaded')));
 if (stock) message = '按 GO 确认开始';
 
 let cabinet, pending;
@@ -700,6 +691,12 @@ async function enhance() {
 
 try {
   cabinet = createCabinet(host, reduced);
+  document.body.dataset.theme = 'classic';
+  applyTheme(wallet.themeState.equippedId);
+  if (!saved && wallet.earned > wallet.score) {
+    persist();
+    reportPoints();
+  }
   ready();
   draw(performance.now());
   window.addEventListener('resize', resize);

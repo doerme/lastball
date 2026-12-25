@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {THEME_CATALOG} from './skins.js';
 import {chromium} from 'playwright-core';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
@@ -11,6 +12,9 @@ const types = {
   'arcade-parts.webp': 'image/webp',
   'playfield.glb': 'model/gltf-binary',
 };
+for (const theme of THEME_CATALOG) {
+  types[theme.thumbnail.slice(2)] = types[theme.image.slice(2)] = 'image/webp';
+}
 const server = createServer(async ({url}, res) => {
   const name = url.replace(/^\/android\/app\//, '');
   if (!Object.hasOwn(types, name)) return res.writeHead(404).end();
@@ -93,7 +97,7 @@ async function exercise(test) {
     if (!has3D) assert.equal(mode, '2d');
     await page.tap('#settings-toggle');
     await page.tap('#skin');
-    assert.equal(await page.locator('.skin-option').count(), 2);
+    assert.equal(await page.locator('.skin-option').count(), 8);
     await page.tap('#skin-shop-close');
     await page.tap('#settings-close');
     await page.tap('#insert');
@@ -227,7 +231,80 @@ async function exerciseDailyRewards() {
     await page.close();
   }
 }
+async function exerciseShop() {
+  const page = await browser.newPage({viewport: {width: 320, height: 640}, hasTouch: true, isMobile: true});
+  page.setDefaultTimeout(6500);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const progress = () => page.evaluate(() => JSON.parse(localStorage.getItem('standard-progress-v2')));
+  const tab = name => page.tap('button[data-category="' + name + '"]');
+  const action = id => page.locator('[data-id="' + id + '"]:visible');
+  const theme = id => page.waitForSelector('body[data-theme="' + id + '"]');
+  try {
+    await page.addInitScript(() => {
+      localStorage.setItem('standard-earned-balls', '900');
+      localStorage.setItem('standard-owned-skins', '["silver","gold"]');
+      localStorage.setItem('standard-balance', '0');
+      window.tap = {
+        getLeaderboardManager: () => ({submitScores: data => window.reported = data.scores[0].score}),
+        createAchievementManager: () => ({unlockAchievement: data => window.unlocked = data.achievementId}),
+      };
+    });
+    await page.goto(target);
+    assert.deepEqual(await page.evaluate(() => [window.reported, window.unlocked]), [1000, 'score1000']);
+    await page.tap('#restock');
+    await action('bag').tap();
+    await page.tap('#cancel-pack');
+    assert.equal((await progress()).score, 900);
+    await action('bag').tap();
+    await page.evaluate(() => {
+      const confirm = document.getElementById('buy-pack');
+      confirm.click();
+      confirm.click();
+    });
+    assert.equal((await progress()).balance, 5);
+    assert.equal((await progress()).score, 810);
+    await tab('marble');
+    await action('jade').tap();
+    await page.waitForTimeout(370);
+    await action('jade').tap();
+    await tab('theme');
+    assert.equal(await page.locator('[data-preview]').count(), 8);
+    assert.ok(await action('cosmos').isDisabled());
+    await page.tap('[data-preview=ocean]');
+    await theme('ocean');
+    await page.keyboard.press('Escape');
+    await theme('classic');
+    await page.tap('[data-preview=sakura]');
+    await theme('sakura');
+    await page.tap('#preview-action');
+    assert.equal((await progress()).themeState.equippedId, 'classic');
+    await page.waitForTimeout(370);
+    await page.tap('#preview-action');
+    await page.tap('#skin-shop-close');
+    await page.reload();
+    await theme('sakura');
+    const wallet = await progress();
+    assert.equal(wallet.skinState.equippedId, 'jade');
+    assert.equal(wallet.score, 310);
+    assert.equal(wallet.earned, 1000);
+    assert.equal(wallet.balance, 5);
+    assert.ok(await page.isEnabled('#insert'));
+    await page.tap('#score');
+    await tab('theme');
+    await page.route('**/themes/sakura.webp', route => route.abort());
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+    await theme('classic');
+    assert.equal((await progress()).themeState.equippedId, 'sakura');
+    assert.deepEqual(errors, []);
+    console.log('shop: migration, reporting, confirmation, preview, independent equipment, persistence, fallback OK');
+  } finally {
+    await page.close();
+  }
+}
 try {
+  await exerciseShop();
   await exerciseDailyRewards();
   const cases = ['3d', 'lite', 'lost', 'legacy', 'file', 'sdk', 'no-webgl', 'script', 'missing', 'slow', 'blank'];
   for (let i = 0; i < cases.length; i += 2) {

@@ -19,7 +19,7 @@ export default {
     timeout: 30000,
   },
   mapping: {
-    minimumNodes: 6,
+    minimumNodes: 12,
     
     bindings: [],
     suggestions: {
@@ -32,7 +32,7 @@ export default {
   designContract: {
     tree: "design/arcade.snapshot.json",
     spec: "figma-node-spec.json",
-    specs: [],
+    specs: ["design/arcade.snapshot.json", "design/shop.snapshot.json"],
     referenceMeta: "fidelity/reference/figma.png.meta.json",
     autoStructure: true,
     strictVisualTypes: ["Image", "Vector", "Rectangle"],

@@ -159,6 +159,7 @@ export async function createTable({host, print, pins, radius, ballY, bumperScale
       roughness: 0.22,
       emissive: 0x381302,
     });
+    const finishes = new Map();
     model.scene.traverse((object) => {
       if (!object.isMesh) return;
       if (object.material.name === 'Red pocket lens') object.material = darkLens;
@@ -181,6 +182,10 @@ export async function createTable({host, print, pins, radius, ballY, bumperScale
         object.material.color.setHex(0x7496b3);
       }
       if (object.material.name === 'Warm ivory enamel') object.material.color.setHex(0x071323);
+      const material = object.material;
+      if (['Amber powder-coated casting', 'Warm ivory enamel', 'Satin brass'].includes(material.name)) {
+        finishes.set(material, material.color.clone());
+      }
       object.castShadow = true;
       object.receiveShadow = true;
     });
@@ -306,11 +311,19 @@ export async function createTable({host, print, pins, radius, ballY, bumperScale
         fastWindows = 0;
       }
     }
-    function draw(x, z, travel, gold, now, playing) {
+    function setTheme(theme) {
+      texture.needsUpdate = true;
+      wash.color.set(theme?.light ?? 0xff6a37);
+      for (const [material, original] of finishes) {
+        if (theme) material.color.set(material.name === 'Warm ivory enamel' ? theme.base : theme.metal);
+        else material.color.copy(original);
+      }
+    }
+    function draw(x, z, travel, material, now, playing) {
       if (lost || renderer.getContext().isContextLost()) throw new Error('WebGL context lost');
       adjustResolution(now, playing);
-      ball.material.color.setHex(gold ? 0xffab20 : 0xd4edff);
-      ball.material.emissive.setHex(gold ? 0x341100 : 0x05142b);
+      ball.material.color.setHex(material.color);
+      ball.material.emissive.setHex(material.emissive);
       ball.position.set(x, ballY, z + travel);
       if (plunger) plunger.position.z = plungerRest + travel;
       if (spring) spring.scale.z = 1 - travel / 0.43;
@@ -335,6 +348,7 @@ export async function createTable({host, print, pins, radius, ballY, bumperScale
     }
     return {
       canvas,
+      setTheme,
       project,
       draw,
       resize,

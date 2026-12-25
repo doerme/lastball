@@ -4,6 +4,11 @@ import {
   createSkinState,
   equipSkin,
   purchaseSkin,
+  SKIN_CATALOG,
+  THEME_CATALOG,
+  SUPPLIES,
+  readWallet,
+  transact,
 } from './skins.js';
 
 test('skin state always owns and equips the default silver marble', () => {
@@ -48,4 +53,44 @@ test('unknown and unowned skins do not mutate state', () => {
   const unownedEquip = equipSkin(state, 'gold');
   assert.equal(unownedEquip.changed, false);
   assert.equal(unownedEquip.reason, 'not-owned');
+});
+
+test('old gold purchases are recovered once and supply packs never add earned points', () => {
+  const wallet = readWallet(null, {balance: 0, score: 240, skinState: {ownedIds: ['gold'], equippedId: 'gold'}});
+  assert.equal(wallet.earned, 340);
+  assert.deepEqual(readWallet(wallet), wallet);
+  assert.equal(wallet.themeState.equippedId, 'classic');
+  for (const pack of SUPPLIES) {
+    const buy = score => transact({...wallet, score}, 'supplies', pack.id, 'purchase');
+    assert.equal(buy(pack.price - 1), null);
+    assert.deepEqual(buy(pack.price), {...wallet, score: 0, balance: pack.amount});
+  }
+  assert.equal(transact(wallet, 'supplies', 'bogus', 'purchase'), null);
+  const first = transact(wallet, 'supplies', 'bag', 'purchase');
+  assert.deepEqual(transact(first, 'supplies', 'bag', 'purchase'), {...wallet, score: 60, balance: 10});
+});
+
+test('all permanent purchases cost 18550 points and the two collections equip independently', () => {
+  let wallet = readWallet(null, {balance: 200, score: 18550});
+  for (const catalog of [SKIN_CATALOG, THEME_CATALOG]) {
+    assert.equal(catalog.length, 8);
+    for (const item of catalog.slice(1)) {
+      assert.equal(transact(wallet, item.type, item.id, 'equip'), null);
+      assert.equal(transact({...wallet, score: item.price - 1}, item.type, item.id, 'purchase'), null);
+      wallet = transact(wallet, item.type, item.id, 'purchase');
+      assert.equal(transact(wallet, item.type, item.id, 'purchase'), null);
+    }
+  }
+  assert.equal(wallet.score, 0);
+  assert.equal(wallet.earned, 18550);
+  assert.equal(wallet.balance, 200);
+  for (const theme of THEME_CATALOG) {
+    wallet = transact(wallet, 'theme', theme.id, 'equip') ?? wallet;
+    for (const skin of SKIN_CATALOG) {
+      wallet = transact(wallet, 'marble', skin.id, 'equip') ?? wallet;
+      const restored = readWallet(JSON.parse(JSON.stringify(wallet)));
+      assert.equal(restored.skinState.equippedId, skin.id);
+      assert.equal(restored.themeState.equippedId, theme.id);
+    }
+  }
 });

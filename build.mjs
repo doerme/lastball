@@ -1,5 +1,5 @@
 import {build} from 'vite';
-import {readFile, writeFile, mkdir, copyFile} from 'node:fs/promises';
+import {readFile, writeFile, mkdir, copyFile, cp} from 'node:fs/promises';
 
 // The playable entry point must also work inside a subdirectory or a file:// WebView.
 async function bundle(entry, name) {
@@ -36,4 +36,5 @@ await Promise.all([
   copyFile('public/icon.png', 'dist/icon.png'),
   copyFile('public/arcade-hall.webp', 'dist/arcade-hall.webp'),
   copyFile('public/arcade-parts.webp', 'dist/arcade-parts.webp'),
+  cp('public/themes', 'dist/themes', {recursive: true}),
 ]);

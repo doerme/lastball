@@ -1,0 +1,77 @@
+{
+  "root": {
+    "id": "2:1",
+    "name": "Shop",
+    "type": "FRAME",
+    "box": {
+      "x": 0,
+      "y": 0,
+      "width": 356,
+      "height": 640
+    },
+    "children": [
+      {
+        "id": "2:2",
+        "name": "Shop Header",
+        "type": "FRAME",
+        "box": {
+          "x": 12,
+          "y": 10,
+          "width": 332,
+          "height": 52
+        },
+        "parentId": "2:1"
+      },
+      {
+        "id": "2:3",
+        "name": "Points",
+        "type": "FRAME",
+        "box": {
+          "x": 16,
+          "y": 65,
+          "width": 324,
+          "height": 54
+        },
+        "parentId": "2:1"
+      },
+      {
+        "id": "2:4",
+        "name": "Catalog Tabs",
+        "type": "FRAME",
+        "box": {
+          "x": 16,
+          "y": 126,
+          "width": 324,
+          "height": 40
+        },
+        "parentId": "2:1"
+      },
+      {
+        "id": "2:5",
+        "name": "Products",
+        "type": "FRAME",
+        "box": {
+          "x": 16,
+          "y": 174,
+          "width": 324,
+          "height": 414
+        },
+        "parentId": "2:1"
+      },
+      {
+        "id": "2:6",
+        "name": "Collection",
+        "type": "FRAME",
+        "box": {
+          "x": 16,
+          "y": 596,
+          "width": 324,
+          "height": 32
+        },
+        "parentId": "2:1"
+      }
+    ],
+    "parentId": "1:6"
+  },
+  "tokens": {}
+}

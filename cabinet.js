@@ -49,7 +49,7 @@ function star(c, x, y, r, ink) {
 }
 
 // Repaint the cabinet surround only when its projected bounds change.
-function paintSurround(c, width, height, project) {
+function paintSurround(c, width, height, project, theme) {
   c.clearRect(0, 0, width, height);
   if (!height || !width) return;
   const [inset, top] = project(-3.31, -4.89, 0.32);
@@ -67,7 +67,7 @@ function paintSurround(c, width, height, project) {
       c.scale(dir, 1);
       const a = middle * 0.32,
         b = middle * 0.88;
-      c.shadowColor = lower ? '#ff3928' : '#04dbea';
+      c.shadowColor = theme?.light ?? (lower ? '#ff3928' : '#04dbea');
       c.shadowBlur = 14;
       line(
         c,
@@ -77,7 +77,7 @@ function paintSurround(c, width, height, project) {
           [b, h * 0.68],
           [middle, h * 0.68],
         ],
-        lower ? '#ff6347' : '#47ffff',
+        theme?.light ?? (lower ? '#ff6347' : '#47ffff'),
         Math.min(2, h * 0.09),
       );
       c.shadowBlur = 0;
@@ -132,7 +132,7 @@ function paintSurround(c, width, height, project) {
       c.scale(-1, 1);
     }
     const edge = (k, p) => [Math.max(0, edgeAt(k) * p), top + (bottom - top) * k];
-    const glowColor = side > 0 ? '#02ebff' : '#ff4068';
+    const glowColor = theme?.light ?? (side > 0 ? '#02ebff' : '#ff4068');
     const gradient = stops(c.createLinearGradient(0, 0, 0, height), [
       '#1d3851',
       '#091324',
@@ -235,10 +235,7 @@ function inlay(c) {
 }
 
 // A single enamel print in playfield coordinates for both renderers.
-function enamel() {
-  const image = canvas(1040, 1682),
-    c = image.getContext('2d');
-  c.scale(2, 2);
+function classicPrint(c) {
   c.fillStyle = stops(c.createLinearGradient(0, 0, 0, 841), [
     '#080e27',
     '#07415a',
@@ -268,6 +265,16 @@ function enamel() {
   }
   inlay(c);
   c.restore();
+}
+
+function enamel(image, theme, art) {
+  const c = image.getContext('2d');
+  c.setTransform(2, 0, 0, 2, 0, 0);
+  if (art) {
+    c.drawImage(art, 0, 0, 520, 841);
+    c.fillStyle = stops(c.createLinearGradient(0, 0, 0, 841), ['#02031b99', '#02031b40', '#02031b77', '#02031be6']);
+    c.fillRect(0, 0, 520, 841);
+  } else classicPrint(c);
   // Soft reflected light inside the lacquered perimeter.
   c.fillStyle = stops(c.createLinearGradient(0, 0, 520, 0), [
     '#030310ab',
@@ -278,7 +285,7 @@ function enamel() {
   ]);
   c.fillRect(0, 0, 520, 841);
   c.lineJoin = 'round';
-  for (let i = 0; i < 39; i++) {
+  for (let i = 0; !art && i < 39; i++) {
     const x = i * 14,
       h = 20 + ((i * 53) % 81);
     c.fillStyle = '#08162c';
@@ -296,7 +303,7 @@ function enamel() {
     }
     const rail = (color) => stops(c.createLinearGradient(0, 602, 0, 663), [color, color + '00']);
     c.shadowBlur = 17;
-    c.shadowColor = '#12f4ed';
+    c.shadowColor = theme?.light ?? '#12f4ed';
     line(
       c,
       [
@@ -304,7 +311,7 @@ function enamel() {
         [15, 126],
         [15, 663],
       ],
-      rail('#00d6de'),
+      rail(theme?.light ?? '#00d6de'),
       4,
     );
     c.shadowBlur = 0;
@@ -320,7 +327,7 @@ function enamel() {
     for (let i = 0; i < 13; i++) {
       const y = 173 + i * 37;
       c.globalAlpha = Math.min(1, (663 - y) / 61);
-      glow(c, 15, y, 16, '#00eceb');
+      glow(c, 15, y, 16, theme?.light ?? '#00eceb');
       disc(c, 15, y, 3.5, '#e7ffff');
     }
     c.globalAlpha = 1;
@@ -351,9 +358,9 @@ function enamel() {
   c.strokeStyle = '#070e23';
   c.strokeText('弹珠机大师', 0, 4);
   c.lineWidth = 4;
-  c.strokeStyle = '#cf3a22';
+  c.strokeStyle = theme?.base ?? '#cf3a22';
   c.strokeText('弹珠机大师', 0, 4);
-  c.fillStyle = stops(c.createLinearGradient(0, -26, 0, 29), ['#fffcdb', '#fff0b7', '#ff9d22']);
+  c.fillStyle = stops(c.createLinearGradient(0, -26, 0, 29), ['#fffcdb', '#fff0b7', theme?.light ?? '#ff9d22']);
   c.fillText('弹珠机大师', 0, 0);
   c.restore();
   for (const [x, z, r] of pins) {
@@ -370,23 +377,21 @@ function enamel() {
     disc(c, px, py, r * 119, r > 0.1 ? '#ff6d28' : '#309699');
     disc(c, px, py, r * 101, '#030c22');
   }
-  return image;
 }
 
-function metal(c, x, y, r, gold) {
+function metal(c, x, y, r, gold, skin) {
   disc(c, x + 1, y + r * 0.36, r * 1.1, '#020513ae');
-  disc(c, x, y, r * 1.1, gold ? '#ffcc78' : '#89edff');
-  const fill = stops(
-    c.createRadialGradient(x - r * 0.29, y - r * 0.5, r * 0.04, x, y, r),
-    gold
-      ? ['#ffffff', '#fff8b2', '#efaf44', '#b06221', '#74300c', '#ffd275']
-      : ['#ffffff', '#f5ffff', '#a5cae5', '#334560', '#152348', '#a9f6ff'],
-  );
+  disc(c, x, y, r * 1.1, skin?.highlight ?? (gold ? '#ffcc78' : '#89edff'));
+  const metalColors = gold
+    ? ['#ffffff', '#fff8b2', '#efaf44', '#b06221', '#74300c', '#ffd275']
+    : ['#ffffff', '#f5ffff', '#a5cae5', '#334560', '#152348', '#a9f6ff'];
+  const gradient = c.createRadialGradient(x - r * 0.29, y - r * 0.5, r * 0.04, x, y, r);
+  const fill = stops(gradient, skin ? ['#ffffff', skin.highlight, skin.ink, skin.shade, skin.trail] : metalColors);
   disc(c, x, y, r, fill);
   disc(c, x - r * 0.29, y - r * 0.46, r * 0.2, '#ffffff');
   c.beginPath();
   c.arc(x, y, r * 0.76, 0.38, 2.18);
-  c.strokeStyle = gold ? '#ffab28' : '#bfefff';
+  c.strokeStyle = skin?.highlight ?? (gold ? '#ffab28' : '#bfefff');
   c.lineWidth = r * 0.12;
   c.stroke();
 }
@@ -416,12 +421,11 @@ function drawSpring(c, project, travel) {
   c.fillStyle = finish;
   c.fillRect(x - r, start - gap, r * 2, gap);
 }
-function flatCabinet(print) {
-  const image = canvas(1340, 1970),
-    c = image.getContext('2d');
-  c.scale(2, 2);
+function flatCabinet(image, print, theme) {
+  const c = image.getContext('2d');
+  c.setTransform(2, 0, 0, 2, 0, 0);
   c.translate(335, 492.5);
-  c.fillStyle = stops(c.createLinearGradient(-335, 0, 335, 0), [
+  c.fillStyle = stops(c.createLinearGradient(-335, 0, 335, 0), theme ? [theme.base, theme.metal, theme.base, theme.light, theme.base] : [
     '#6e3218',
     '#ffce65',
     '#8e4720',
@@ -436,7 +440,7 @@ function flatCabinet(print) {
   c.fillRect(223, -344, 73, 790);
   for (const x of [-313, 226, 306]) {
     const top = x === 226 ? -347 : -465;
-    c.fillStyle = stops(c.createLinearGradient(x - 6, 0, x + 7, 0), ['#63290e', '#ffecaa', '#b2641e']);
+    c.fillStyle = stops(c.createLinearGradient(x - 6, 0, x + 7, 0), theme ? [theme.base, theme.metal, theme.base] : ['#63290e', '#ffecaa', '#b2641e']);
     c.fillRect(x - 6, top, 13, 460 - top);
   }
   for (let i = 0; i < layout.pocketCount; i++) {
@@ -478,12 +482,126 @@ function flatCabinet(print) {
       4,
     );
   for (const x of [-319, 319]) for (const y of [-470, -221, 0, 221, 470]) metal(c, x, y, 6, false);
-  return image;
+}
+
+function particle(c, theme, x, y, size, angle) {
+  c.save();
+  c.translate(x, y);
+  c.rotate(angle);
+  c.fillStyle = c.strokeStyle = theme.light;
+  c.lineWidth = 1;
+  switch (theme.id) {
+    case 'sakura':
+      c.beginPath();
+      c.ellipse(0, 0, size, size * 0.52, 0, 0, tau);
+      c.fill();
+      break;
+    case 'ocean':
+      c.beginPath();
+      c.arc(0, 0, size, 0, tau);
+      c.stroke();
+      disc(c, 0, -size / 2, 0.8, '#fff');
+      break;
+    case 'cyber':
+      line(c, [[-size, 0], [1, -size], [0, 0], [size, -size]], theme.light, 1.5);
+      break;
+    case 'ice':
+      for (let i = 0; i < 3; i++) {
+        c.rotate(tau / 6);
+        line(c, [[0, -size], [0, size]], '#edfaff', 1);
+      }
+      break;
+    case 'lava':
+      c.scale(1, 2);
+      glow(c, 0, 0, size, '#ff6111');
+      disc(c, 0, 0, size / 3, '#fff98c');
+      break;
+    default:
+      star(c, 0, 0, size, theme.light);
+  }
+  c.restore();
+}
+
+function ambient(c, theme, project, now, lite) {
+  const [left, top] = project(-2.94, -4.45);
+  const [right, bottom] = project(2.1, 2.65);
+  const w = right - left, h = bottom - top;
+  const time = now / 1000;
+  c.save();
+  c.beginPath();
+  c.rect(left, top, w, h);
+  c.clip();
+  c.globalCompositeOperation = 'lighter';
+  const {id, light} = theme;
+  if (id === 'empire' || id === 'ice') {
+    const offset = left + w * (id === 'ice' ? 0.5 + Math.sin(time) * 0.42 : (time % 5) / 3 - 0.4);
+    c.fillStyle = stops(c.createLinearGradient(offset - w / 4, top, offset, top + h / 5), [light + '00', light + '33', light + '00']);
+    c.fillRect(left, top, w, h);
+  } else if (id === 'lava') {
+    c.globalAlpha = 0.15 + Math.sin(time * 2) * 0.09;
+    glow(c, left + w / 2, top + h * 0.4, w * 0.65, '#fa4209');
+  } else if (id === 'ocean') {
+    c.globalAlpha = 0.18;
+    for (let i = 0; i < 3; i++) {
+      const y = top + h * 0.25 + Math.sin(time + i) * 14;
+      c.beginPath();
+      c.moveTo(left, y);
+      c.bezierCurveTo(left + w / 3, y - 40, right - w / 3, y + 32, right, y);
+      c.strokeStyle = light;
+      c.stroke();
+    }
+  }
+  const rising = id === 'ocean' || id === 'lava';
+  for (let i = 0; i < (lite ? 7 : 19); i++) {
+    const phase = (time * (0.09 + (i % 5) * 0.013) + i * 0.381) % 1;
+    const x = left + w * ((i * 0.719 + 0.1) % 1) + Math.sin(time + i) * 7;
+    let y = top + h * (rising ? 1 - phase : phase);
+    c.globalAlpha = Math.sin(phase * Math.PI) * 0.7;
+    if (id === 'cosmos') y = top + h * ((i * 0.381) % 1);
+    if (id === 'cyber') glow(c, i % 2 ? left + 6 : right - 5, y, 13, light);
+    else particle(c, theme, x, y, 2 + (i % 3), time + i);
+  }
+  c.restore();
+}
+
+function celebration(c, theme, x, y, unit, t, lite) {
+  c.save();
+  c.globalAlpha = 1 - t * t;
+  if (theme.id === 'cosmos' || theme.id === 'ocean') {
+    for (let j = 1; j <= 3; j++) {
+      c.beginPath();
+      c.ellipse(x, y, unit * t * (2 + j), unit * t * j, -0.3, 0, tau);
+      c.strokeStyle = j === 2 ? '#fff' : theme.light;
+      c.lineWidth = 3 - 2 * t;
+      c.stroke();
+    }
+  }
+  const count = lite ? 12 : 25;
+  for (let i = 0; i < count; i++) {
+    const angle = Math.PI * (i + 0.5) / count;
+    const reach = unit * (2 + i % 4) * t;
+    const dx = Math.cos(angle) * reach * (theme.id === 'lava' ? 0.26 : 0.76);
+    const dy = -Math.sin(angle) * reach + unit * t * t;
+    if (theme.id === 'cyber') {
+      line(c, [[x, y], [x + dx / 2 + 8, y + dy / 2], [x + dx / 2 - 6, y + dy / 2], [x + dx, y + dy]], theme.light, 1.6);
+    } else particle(c, theme, x + dx, y + dy, unit * 0.13, angle * 3 + t * 4);
+  }
+  c.restore();
 }
 
 export function createCabinet(host, reduced) {
-  const print = enamel(),
-    flat = flatCabinet(print);
+  const print = canvas(1040, 1682);
+  const flat = canvas(1340, 1970);
+  let theme = null;
+  enamel(print);
+  flatCabinet(flat, print);
+  function setTheme(next, art) {
+    theme = art ? next : null;
+    enamel(print, theme, art);
+    flatCabinet(flat, print, theme);
+    table?.setTheme(theme);
+    decorate();
+  }
   const surround = canvas(1, 1);
   surround.className = 'surround';
   host.before(surround);
@@ -517,7 +635,7 @@ export function createCabinet(host, reduced) {
     const ctx = surround.getContext('2d');
     if (!width || !height) return;
     ctx.setTransform(layer.width / width, 0, 0, layer.height / height, 0, 0);
-    paintSurround(ctx, width, height, project);
+    paintSurround(ctx, width, height, project, theme);
   }
   function project(x, z, y = 0.15) {
     return table ? table.project(x, z, y) : [width / 2 + x * scale, height / 2 + z * scale];
@@ -540,6 +658,7 @@ export function createCabinet(host, reduced) {
   }
   function attach(next) {
     table = next;
+    table.setTheme(theme);
     resize();
     if (!table) return;
     host.insertBefore(table.canvas, layer);
@@ -552,12 +671,14 @@ export function createCabinet(host, reduced) {
     winningSlot = index;
     impact(pocketLeft + (index + 0.5) * pocketPitch, 3.76, true, true);
   }
-  function draw(now, {x, z, travel, gold, slots, playing, settling}) {
+  function draw(now, {x, z, travel, skin, slots, playing, settling}) {
+    const gold = skin.id === 'gold';
+    const custom = !gold && skin.id !== 'silver';
     if (!settling) winningSlot = null;
     c.clearRect(0, 0, width, height);
     if (table) {
       try {
-        table.draw(x, z, travel, gold, now, playing);
+        table.draw(x, z, travel, skin.material, now, playing);
       } catch (error) {
         fallback(error);
       }
@@ -565,7 +686,9 @@ export function createCabinet(host, reduced) {
     if (!table) c.drawImage(flat, (width - 6.7 * scale) / 2, (height - 9.85 * scale) / 2, 6.7 * scale, 9.85 * scale);
     const unit = project(1, 3.6)[0] - project(0, 3.6)[0];
     // Inlaid guides run up the spring lane, and fill as the plunger is held.
-    const ink = gold ? '#ffbe48' : '#57faff';
+    const ink = custom ? skin.trail : gold ? '#ffbe48' : '#57faff';
+    const lite = table?.profile !== 'high';
+    if (theme && !reduced) ambient(c, theme, project, now, lite);
     for (let i = 0; i < 12; i++) {
       const [a, b] = project(layout.laneX, 3.12 - i * 0.54, 0.09);
       const active = travel * 60 > i || (!playing && !reduced && Math.floor(now / 132) % 15 === i);
@@ -678,10 +801,15 @@ export function createCabinet(host, reduced) {
     if (playing && !reduced) {
       trail.push([u, v]);
       if (trail.length > 8) trail.shift();
-      const trailInk = gold ? '#ff9a1b' : '#25eafd';
+      const trailInk = skin.trail;
       for (let i = 1; i < trail.length; i++) {
         c.globalAlpha = i * 0.085;
-        line(c, [trail[i - 1], trail[i]], trailInk, r * i * 0.23);
+        const color = skin.id === 'galaxy' ? 'hsl(' + (now / 8 + i * 42) + ',100%,68%)' : trailInk;
+        line(c, [trail[i - 1], trail[i]], color, r * i * 0.23);
+        const [a, b] = trail[i];
+        if (skin.id === 'frost') star(c, a, b, r * 0.52, '#dafbff');
+        if (skin.id === 'flame') glow(c, a + Math.sin(i * 4) * r * 0.46, b, r * 0.87, i % 2 ? '#fff834' : '#ff3409');
+        if (skin.id === 'violet') line(c, [trail[i - 1], [a + (i % 2 ? -r : r), b], trail[i]], '#efdfff', 1.3);
       }
       trail.forEach(([a, b], i) => {
         c.globalAlpha = (i + 1) / 30;
@@ -691,16 +819,24 @@ export function createCabinet(host, reduced) {
     }
     if (!table) {
       drawSpring(c, project, travel);
-      metal(c, u, v, r, gold);
+      metal(c, u, v, r, gold, custom ? skin : null);
     }
     c.beginPath();
     c.arc(u, v, r * 1.08, 0, tau);
     c.lineWidth = Math.max(0.75, r * 0.12);
-    c.strokeStyle = gold ? '#ffdb53' : '#96ffff';
-    c.shadowColor = gold ? '#ffc413' : '#16ffff';
+    c.strokeStyle = custom ? skin.highlight : gold ? '#ffdb53' : '#96ffff';
+    c.shadowColor = custom ? skin.trail : gold ? '#ffc413' : '#16ffff';
     c.shadowBlur = r;
     c.stroke();
     c.shadowBlur = 0;
+    if (skin.id === 'void' || skin.id === 'galaxy') {
+      const angle = reduced ? -0.45 : Math.sin(now / 700) * 0.65;
+      c.beginPath();
+      c.ellipse(u, v, r * 1.55, r * 0.53, angle, 0, tau);
+      c.strokeStyle = skin.trail;
+      c.stroke();
+      if (skin.id === 'galaxy') star(c, u + r * Math.cos(angle * 4), v - r * 0.6, r * 0.6, '#fff');
+    }
     if (gold) {
       c.save();
       c.translate(u, v);
@@ -734,6 +870,10 @@ export function createCabinet(host, reduced) {
       }
       const [a, b] = project(f.x, f.z, 0.23),
         d = unit * (f.big ? 0.88 : 0.56);
+      if (f.prize && theme) {
+        celebration(c, theme, a, b, unit, t, lite);
+        continue;
+      }
       if (f.prize) {
         c.globalAlpha = 1 - t * t;
         for (let k = 0; k < 18; k++) {
@@ -772,6 +912,7 @@ export function createCabinet(host, reduced) {
   resize(false);
   return {
     resize,
+    setTheme,
     draw,
     enhance,
     attach,
