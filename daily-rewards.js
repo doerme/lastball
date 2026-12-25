@@ -1,4 +1,5 @@
 import {cancelRewardedVideoLoad, hasRewardedVideo, watchRewardedVideo} from './taptap-bridge.js';
+import {playUI} from './audio.js';
 
 const amount = 100;
 const today = () => new Date().toLocaleDateString('en-CA');
@@ -74,6 +75,7 @@ export function bindDailyRewards(button, {read, save, grant, canShow}) {
       return;
     }
     if (total !== amount || Date.now() < unlockAt || !canShow() || !hasRewardedVideo()) return refresh();
+    playUI('select');
     busy = true;
     refresh();
     const result = await watchRewardedVideo(() => canShow() && claimed(day) === amount && today() === day);

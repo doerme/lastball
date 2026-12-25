@@ -1,4 +1,5 @@
 import {categories, getSkin, THEME_CATALOG} from './skins.js';
+import {playImpact, playUI} from './audio.js';
 
 const el = id => document.getElementById(id);
 
@@ -132,6 +133,11 @@ export function bindShop({read, commit, applyTheme, leave}) {
 
   function back() {
     if (!trying && !pack) return leave();
+    playUI('close');
+    restoreList();
+  }
+
+  function restoreList() {
     hide();
     panel.hidden = false;
     render();
@@ -140,6 +146,7 @@ export function bindShop({read, commit, applyTheme, leave}) {
   }
 
   async function tryOn(item) {
+    playUI('select');
     trying = item;
     returnTo = '[data-preview="' + item.id + '"]';
     panel.hidden = true;
@@ -167,6 +174,7 @@ export function bindShop({read, commit, applyTheme, leave}) {
     const item = getSkin(button.dataset.id, categories[category]);
     if (!item || (item === lastPurchase && performance.now() < lockedUntil)) return;
     if (category === 'supplies' && !pack) {
+      playUI('open');
       pack = item;
       returnTo = '[data-id="' + item.id + '"]';
       panel.hidden = true;
@@ -178,10 +186,15 @@ export function bindShop({read, commit, applyTheme, leave}) {
     }
     const action = button.dataset.action;
     const result = commit(category, item.id, action);
+    if (result === true && category === 'marble' && action === 'equip') {
+      playImpact(item.id, false, 5);
+    } else {
+      playUI(result === true ? 'confirm' : 'error');
+    }
     lastPurchase = item;
     lockedUntil = performance.now() + 350;
     if (pack) {
-      back();
+      restoreList();
       feedback(result === true ? '钢珠 +' + item.amount + ' 已到账' : result);
       return;
     }
@@ -195,14 +208,16 @@ export function bindShop({read, commit, applyTheme, leave}) {
       displayAction(button, item, el('preview-status'));
       el('preview-status').textContent = '已解锁';
     } else {
-      if (trying) back();
+      if (trying) restoreList();
       else render();
       feedback(message);
     }
   }
 
   tabs.addEventListener('click', event => {
-    if (event.target.dataset.category) select(event.target.dataset.category);
+    if (!event.target.dataset.category) return;
+    playUI('select');
+    select(event.target.dataset.category);
   });
   list.addEventListener('click', event => {
     const button = event.target.closest('button');

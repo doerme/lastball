@@ -4,6 +4,7 @@ import {createRoundConfig, createSeed, isValidRoundConfig, mulberry32, settleSlo
 import {THEME_CATALOG, getSkin, readWallet, transact} from './skins.js';
 import {bindShop, paintMarble} from './shop.js';
 import {bindDailyRewards} from './daily-rewards.js';
+import {muted, playImpact, playUI, setMuted, tone, unlock} from './audio.js';
 import {openLeaderboard, showAchievements, submitScore, syncProgress, unlockAchievement} from './taptap-bridge.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
@@ -54,18 +55,16 @@ function readString(key, fallback = '') {
     return fallback;
   }
 }
-let best = read('standard-earned-cards'),
-  muted = !!read('bluearc-muted');
+setMuted(!!read('bluearc-muted'));
+let best = read('standard-earned-cards');
 let cards = read('standard-cards'),
   near = false,
   message = '先投入钢珠';
 let stock = 0,
-  hits = 0,
   state = 'loading',
   charge = 0,
   started = 0;
-let audio,
-  x,
+let x,
   z,
   vx,
   vz,
@@ -101,6 +100,7 @@ const daily = bindDailyRewards(el('daily'), {
     wallet.balance += amount;
     persist();
     update();
+    playUI('confirm');
   },
 });
 
@@ -135,33 +135,6 @@ function finishRound() {
   updateRoundStatus();
 }
 
-function sound(freq, volume, duration, slide = 0.55) {
-  if (!audio || muted || audio.state !== 'running') return;
-  try {
-    const time = audio.currentTime,
-      tone = audio.createOscillator(),
-      gain = audio.createGain();
-    tone.type = 'sine';
-    tone.frequency.setValueAtTime(freq, time);
-    tone.frequency.exponentialRampToValueAtTime(freq * slide, time + duration);
-    gain.gain.setValueAtTime(volume, time);
-    gain.gain.exponentialRampToValueAtTime(0.001, time + duration);
-    tone.connect(gain).connect(audio.destination);
-    tone.start(time);
-    tone.stop(time + duration);
-  } catch {
-    audio = null;
-  }
-}
-function unlock() {
-  if (muted || !window.AudioContext) return;
-  try {
-    audio ??= new AudioContext();
-    audio.resume()?.catch(() => {});
-  } catch {
-    audio = null;
-  }
-}
 function digits(value, places = 4) {
   return String(value).padStart(places, '0');
 }
@@ -221,6 +194,7 @@ function commit(category, id, action) {
 
 function openSettings() {
   release(true);
+  playUI('open');
   settingsOpen = true;
   el('shade').hidden = false;
   skinShopOpen = false;
@@ -232,6 +206,7 @@ function openSettings() {
 }
 function closeSkinShop() {
   if (shopSource !== el('skin')) return closeSettings();
+  playUI('close');
   shop.hide();
   skinShopOpen = false;
   settingsPanel.hidden = false;
@@ -241,6 +216,7 @@ function closeSkinShop() {
 function openSkinShop(event) {
   if (skinShopOpen) return;
   release(true);
+  playUI('open');
   daily.cancelLoad();
   settingsOpen = skinShopOpen = true;
   shopSource = event.currentTarget;
@@ -249,7 +225,8 @@ function openSkinShop(event) {
   settingsToggle.setAttribute('aria-label', '关闭设置');
   shop.open(shopSource === el('restock') ? 'supplies' : 'marble');
 }
-function closeSettings(restoreFocus = true) {
+function closeSettings(restoreFocus = true, cue = 'close') {
+  playUI(cue);
   daily.cancelLoad();
   const target = skinShopOpen && shopSource !== el('skin') ? shopSource : settingsToggle;
   shop.hide();
@@ -335,22 +312,23 @@ function release(cancel = false) {
   landingSlot = null;
   stalledFor = 0;
   channel = true;
-  hits = 0;
   stock--;
   state = 'playing';
   charge = 0;
   message = '弹珠滚动中';
   persist();
-  sound(160, 0.17, 0.25, 0.36);
+  tone(160, 0.17, 0.25, 0.36);
   update();
 }
 
+function wallImpact(speed) {
+  if (speed >= 0.25) playImpact(wallet.skinState.equippedId, false, speed * 0.6);
+}
 function impact(px, pz, big, speed) {
+  playImpact(wallet.skinState.equippedId, big, speed);
   const now = performance.now();
   if (now - lastHit < 34) return;
   lastHit = now;
-  hits++;
-  sound((big ? 660 : 1150) + (hits % 5) * 105, Math.min(0.1, 0.025 + speed * 0.009), big ? 0.27 : 0.12, 0.82);
   if (big) {
     try {
       navigator.vibrate?.(13);
@@ -392,7 +370,7 @@ function pocket(index) {
     toast.append(prize, payout);
     el('gain').textContent = '+' + reward;
     document.querySelector('.arcade').classList.add('jackpot');
-    sound(cardWon ? 1046 : 783, 0.14, 0.48, 1.33);
+    tone(cardWon ? 1046 : 783, 0.14, 0.48, 1.33);
   } else {
     el('toast').textContent = '落入黑洞，无奖励';
   }
@@ -454,10 +432,12 @@ function step(dt) {
   z += vz * dt;
   const right = layout.dividerX - 0.07 - radius;
   if (x < -2.86 || x > right) {
+    wallImpact(x < -2.86 ? -vx : vx);
     vx = (x < -2.86 ? 1 : -1) * Math.abs(vx) * 0.79;
     x = clamp(x, -2.86, right);
   }
   if (z < -4.34) {
+    wallImpact(-vz);
     z = -4.34;
     vz = Math.abs(vz) * 0.74;
   }
@@ -588,9 +568,9 @@ launch.addEventListener('click', () => {
   }
 });
 el('sound').addEventListener('click', () => {
-  muted = !muted;
+  setMuted(!muted);
   save('bluearc-muted', Number(muted));
-  unlock();
+  if (!muted) playUI('confirm');
   update();
 });
 el('again').addEventListener('click', () => location.reload());
@@ -626,7 +606,7 @@ el('insert').addEventListener('click', () => {
   wallet.balance--;
   stock++;
   persist();
-  sound(640, 0.08, 0.14, 0.8);
+  tone(640, 0.08, 0.14, 0.8);
   message = '按 GO 确认开始';
   update();
 });
@@ -642,11 +622,14 @@ for (const [id, open] of [
   ['achievements', showAchievements],
 ]) {
   el(id).addEventListener('click', () => {
-    if (!open()) el(id).querySelector('small').textContent = '请在 TapTap 打开';
+    const opened = open();
+    playUI(opened ? 'select' : 'error');
+    if (!opened) el(id).querySelector('small').textContent = '请在 TapTap 打开';
   });
 }
 el('exchange').addEventListener('click', () => {
   if (!cards) return;
+  playUI('confirm');
   cards--;
   wallet.balance += 5;
   persist();
@@ -656,7 +639,7 @@ el('skin').addEventListener('click', openSkinShop);
 el('view').addEventListener('click', () => {
   near = !near;
   resize();
-  closeSettings();
+  closeSettings(true, 'select');
   el('view').setAttribute('aria-pressed', String(near));
   el('view').querySelector('small').textContent = near ? '当前近景' : '当前全景';
 });
