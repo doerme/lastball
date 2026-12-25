@@ -105,3 +105,49 @@ export function incrementAchievement(name, steps = 1) {
 export function showAchievements() {
   return callService('achievement', 'showAchievements');
 }
+
+export function hasRewardedVideo() {
+  return !!optional(() => typeof window.tap?.createRewardedVideoAd === 'function');
+}
+
+// H5 uses the app's TapTap placement. The SDK reuses a single video instance.
+let rewardedVideo, pendingVideo;
+export function cancelRewardedVideoLoad() {
+  if (pendingVideo && !pendingVideo.showing) pendingVideo.finish('cancelled');
+}
+
+export function watchRewardedVideo(canShow) {
+  if (pendingVideo || !hasRewardedVideo()) return Promise.resolve('unavailable');
+  return new Promise((resolve) => {
+    const finish = (result) => {
+      if (pendingVideo !== request) return;
+      clearTimeout(request.timer);
+      pendingVideo = null;
+      resolve(result);
+    };
+    const fail = () => finish('unavailable');
+    const request = {finish, showing: false, timer: setTimeout(fail, 15000)};
+    pendingVideo = request;
+    try {
+      if (!rewardedVideo) {
+        const ad = window.tap.createRewardedVideoAd({orientation: 'portrait'});
+        ad.onError(() => pendingVideo?.finish('unavailable'));
+        ad.onClose((result) => {
+          if (pendingVideo?.showing) pendingVideo.finish(result?.isEnded === true ? 'completed' : 'skipped');
+        });
+        rewardedVideo = ad;
+      }
+      // Loading or successfully opening the video never grants a reward.
+      Promise.resolve(rewardedVideo.load()).then(() => {
+        if (pendingVideo !== request) return;
+        if (!canShow() || document.hidden) return finish('cancelled');
+        clearTimeout(request.timer);
+        request.timer = setTimeout(fail, 180000);
+        request.showing = true;
+        return rewardedVideo.show();
+      }).catch(fail);
+    } catch {
+      fail();
+    }
+  });
+}

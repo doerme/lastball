@@ -15,10 +15,13 @@ function getRenderProfile() {
     context?.getExtension('WEBGL_lose_context')?.loseContext();
   } catch {}
   const weakGpu = /mali-4|mali-g5|adreno \(tm\) 5|powervr|swiftshader|llvmpipe/.test(gpu);
-  const high = !weakGpu && memory >= 6 && cores >= 8;
+  // iOS WebViews can hide deviceMemory and limit the reported CPU count.
+  const iphone = /iPhone/i.test(navigator.userAgent) || navigator.platform === 'iPhone';
+  const largeRetina = dpr >= 3 && Math.min(screen.width, screen.height) >= 390;
+  const high = !weakGpu && ((iphone && (cores >= 6 || largeRetina)) || (memory >= 6 && cores >= 8));
   return {
     high,
-    pixelRatio: THREE.MathUtils.clamp(dpr, 1, high ? 1.8 : 1.25),
+    pixelRatio: THREE.MathUtils.clamp(dpr, 1, high ? 3 : 1.25),
     shadows: high,
     environment: high,
   };
@@ -202,7 +205,8 @@ export async function createTable({host, print, pins, radius, ballY, bumperScale
       if (object.isMesh) preparePinMesh(object);
     });
     const pegCenters = pins.filter(([, , r]) => r < 0.1);
-    const caps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.08, 16, 10), brass, pegCenters.length);
+    const capGeometry = new THREE.SphereGeometry(0.08, renderProfile.high ? 32 : 16, 10);
+    const caps = new THREE.InstancedMesh(capGeometry, brass, pegCenters.length);
     const pivot = new THREE.Object3D();
     caps.castShadow = true;
     scene.add(caps);
@@ -275,8 +279,36 @@ export async function createTable({host, print, pins, radius, ballY, bumperScale
       point.set(x, y, z).project(camera);
       return [((point.x + 1) * width) / 2, ((1 - point.y) * height) / 2];
     }
-    function draw(x, z, travel, gold) {
+    let lastPlayFrame = null;
+    let sampleMs = 0;
+    let sampleFrames = 0;
+    let fastWindows = 0;
+    function adjustResolution(now, playing) {
+      const maximum = renderProfile.pixelRatio;
+      if (maximum <= 1.5) return;
+      // Idle draws are throttled. Accumulate only active frames, even across short shots.
+      const previous = lastPlayFrame;
+      lastPlayFrame = playing && !document.hidden ? now : null;
+      if (previous === null || lastPlayFrame === null || now - previous > 500) return;
+      sampleMs += now - previous;
+      sampleFrames++;
+      if (sampleMs < 1500) return;
+
+      const fps = (sampleFrames * 1000) / sampleMs;
+      sampleFrames = 0;
+      sampleMs = 0;
+      const ratio = renderer.getPixelRatio();
+      fastWindows = fps >= 56 && ratio < maximum ? fastWindows + 1 : 0;
+      if (fps < 45 && ratio > 1.5) {
+        renderer.setPixelRatio(Math.max(1.5, ratio - 0.5));
+      } else if (fastWindows >= 3) {
+        renderer.setPixelRatio(Math.min(maximum, ratio + 0.5));
+        fastWindows = 0;
+      }
+    }
+    function draw(x, z, travel, gold, now, playing) {
       if (lost || renderer.getContext().isContextLost()) throw new Error('WebGL context lost');
+      adjustResolution(now, playing);
       ball.material.color.setHex(gold ? 0xffab20 : 0xd4edff);
       ball.material.emissive.setHex(gold ? 0x341100 : 0x05142b);
       ball.position.set(x, ballY, z + travel);

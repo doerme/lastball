@@ -557,7 +557,7 @@ export function createCabinet(host, reduced) {
     c.clearRect(0, 0, width, height);
     if (table) {
       try {
-        table.draw(x, z, travel, gold);
+        table.draw(x, z, travel, gold, now, playing);
       } catch (error) {
         fallback(error);
       }

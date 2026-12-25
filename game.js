@@ -1,7 +1,8 @@
 import {createCabinet, pins, pocketLeft, pocketPitch, radius} from './cabinet.js';
 import layout from './assets/playfield-layout.json';
-import {createRoundConfig, createSeed, isValidRoundConfig, settleSlot} from './round.js';
+import {createRoundConfig, createSeed, isValidRoundConfig, mulberry32, settleSlot} from './round.js';
 import {SKIN_CATALOG, createSkinState, equipSkin, purchaseSkin} from './skins.js';
+import {bindDailyRewards} from './daily-rewards.js';
 import {openLeaderboard, showAchievements, submitScore, syncProgress, unlockAchievement} from './taptap-bridge.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
@@ -20,7 +21,6 @@ const skinShop = el('skin-shop');
 const skinShopClose = el('skin-shop-close');
 const skinPoints = el('skin-points');
 const skinList = el('skin-list');
-const today = new Date().toLocaleDateString('en-CA');
 
 const pocketCount = Number.isInteger(layout.pocketCount) ? layout.pocketCount : 12;
 
@@ -83,7 +83,7 @@ let audio,
   channel,
   lastHit = 0,
   widthScale = 1;
-let launchDistance, launchSpeed, landingSlot, stalledFor;
+let launchDistance, launchSpeed, landingSlot, stalledFor, shotRandom;
 const roundStorageKey = 'standard-round-config';
 const ownedSkinsStorageKey = 'standard-owned-skins';
 const equippedSkinStorageKey = 'standard-equipped-skin';
@@ -95,6 +95,16 @@ let settingsOpen = false;
 let skinShopOpen = false;
 const storedRound = readObject(roundStorageKey);
 let activeRound = isValidRoundConfig(storedRound, pocketCount) ? storedRound : null;
+const daily = bindDailyRewards(el('daily'), {
+  read,
+  save,
+  canShow: () => !settingsPanel.hidden && (state === 'ready' || state === 'armed'),
+  grant(amount) {
+    balance += amount;
+    persist();
+    update();
+  },
+});
 
 function updateRoundStatus() {
   if (!activeRound) {
@@ -215,6 +225,7 @@ function openSettings() {
   el('shade').hidden = false;
   skinShopOpen = false;
   settingsPanel.hidden = false;
+  daily.refresh();
   el('settings-close').focus();
   skinShop.hidden = true;
   settingsToggle.setAttribute('aria-expanded', 'true');
@@ -225,10 +236,12 @@ function closeSkinShop() {
   skinShop.hidden = true;
   if (settingsOpen) {
     settingsPanel.hidden = false;
+    daily.refresh();
     el('skin').focus();
   }
 }
 function openSkinShop() {
+  daily.cancelLoad();
   settingsOpen = true;
   skinShopOpen = true;
   settingsPanel.hidden = true;
@@ -239,6 +252,7 @@ function openSkinShop() {
   skinShopClose.focus();
 }
 function closeSettings(restoreFocus = true) {
+  daily.cancelLoad();
   settingsOpen = false;
   el('shade').hidden = true;
   skinShopOpen = false;
@@ -263,8 +277,7 @@ function update() {
   launch.disabled = state !== 'armed' && state !== 'charging';
   el('insert').disabled = state !== 'ready' || balance < 1 || stock >= maxStock;
   el('go').disabled = state !== 'ready' || stock < 1;
-  el('daily').disabled = !!read('standard-daily-' + today);
-  el('daily').querySelector('small').textContent = el('daily').disabled ? '今日已领取' : '+200 钢珠';
+  if (!settingsPanel.hidden) daily.refresh();
   el('exchange').disabled = cards < 1;
   lamps.forEach((lamp, i) => lamp.classList.toggle('on', i < stock));
   if (skinShopOpen) renderSkinShop();
@@ -281,7 +294,7 @@ function persist() {
   save('standard-loaded', stock);
   persistSkinState();
   persistRound();
-  syncProgress({balance, cards, score, best, stock, skinState, activeRound});
+  syncProgress({balance, cards, score, best, stock, skinState, activeRound, daily: daily.snapshot()});
 }
 function ready() {
   state = 'ready';
@@ -299,6 +312,9 @@ function begin() {
   started = performance.now();
   update();
 }
+function shotVariation(limit) {
+  return (shotRandom() * 2 - 1) * limit;
+}
 function release(cancel = false) {
   if (state !== 'charging') return;
   if (cancel) {
@@ -309,10 +325,11 @@ function release(cancel = false) {
     return;
   }
   widthScale = cabinet.widthScale;
+  shotRandom = mulberry32(createSeed());
   const power = Math.max(0.13, charge);
   z += charge * 0.2;
   launchDistance = layout.turnStart - z;
-  launchSpeed = 8 + 11 * power;
+  launchSpeed = (8 + 11 * power) * (1 + shotVariation(0.03));
   landingSlot = null;
   stalledFor = 0;
   channel = true;
@@ -404,8 +421,12 @@ function step(dt) {
       x = turnCenterX - (Math.min(launchDistance, turnLength) - turnArc);
       z = turnTop;
       if (launchDistance >= turnLength) {
-        vx = -2.2 - launchSpeed * 0.2;
-        vz = 0.7 + launchSpeed * 0.06;
+        const exitVx = -2.2 - launchSpeed * 0.2;
+        const exitVz = 0.7 + launchSpeed * 0.06;
+        const angle = shotVariation(1) * Math.PI / 180;
+        const cos = Math.cos(angle), sin = Math.sin(angle);
+        vx = exitVx * cos - exitVz * sin;
+        vz = exitVx * sin + exitVz * cos;
         channel = false;
       }
     }
@@ -448,7 +469,8 @@ function step(dt) {
     x = px + (nx * limit) / widthScale;
     z = pz + nz * limit;
     if (normal < -0.08) {
-      const impulse = normal * (pr > 0.2 ? 1.98 : 1.55);
+      const restitution = (pr > 0.2 ? 0.98 : 0.55) * (1 + shotVariation(0.02));
+      const impulse = normal * (1 + restitution);
       vx -= (impulse * nx) / widthScale;
       vz -= impulse * nz;
       impact(px, pz, pr > 0.1, -normal);
@@ -622,13 +644,6 @@ el('go').addEventListener('click', () => {
   startRound();
   state = 'armed';
   message = '按住蓄力，松手发射';
-  update();
-});
-el('daily').addEventListener('click', () => {
-  if (read('standard-daily-' + today)) return;
-  balance += 200;
-  save('standard-daily-' + today, 1);
-  persist();
   update();
 });
 for (const [id, open] of [
